@@ -1369,11 +1369,8 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
 
     def end_headers(self):
 
-        self.send_header("Access-Control-Allow-Origin", "*")
-
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        # Không gửi Access-Control-Allow-Origin: trang studio cùng origin với server nên không cần CORS,
+        # và trang web lạ không được đọc hay gọi API cục bộ này.
 
         self.send_header("Cache-Control", "no-store")
 
@@ -1381,15 +1378,74 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
 
 
 
+    def _allowed_hosts(self):
+
+        port = self.server.server_address[1]
+
+        return {f"localhost:{port}", f"127.0.0.1:{port}"}
+
+
+
+    def _reject_foreign_request(self, is_post: bool) -> bool:
+
+        """Chặn request không đến từ chính trang studio. Trả True nếu đã gửi lỗi."""
+
+        allowed = self._allowed_hosts()
+
+        # Chặn DNS rebinding: tên miền lạ trỏ về 127.0.0.1 vẫn mang Host của nó.
+        host = (self.headers.get("Host") or "").strip().lower()
+
+        if host not in allowed:
+
+            self.send_error(403, "Host not allowed")
+
+            return True
+
+        # Trình duyệt luôn gửi Origin khi trang khác origin gọi tới (kể cả localhost cổng khác).
+        origin = self.headers.get("Origin")
+
+        if origin is not None and origin.strip().lower() not in {f"http://{h}" for h in allowed}:
+
+            self.send_error(403, "Origin not allowed")
+
+            return True
+
+        if is_post:
+
+            fetch_site = self.headers.get("Sec-Fetch-Site")
+
+            if fetch_site is not None and fetch_site not in ("same-origin", "none"):
+
+                self.send_error(403, "Cross-site request blocked")
+
+                return True
+
+            # Chỉ nhận JSON: form HTML hay text/plain từ trang khác không lọt qua được.
+            ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+
+            if ctype != "application/json":
+
+                self.send_error(415, "Content-Type must be application/json")
+
+                return True
+
+        return False
+
+
+
     def do_OPTIONS(self):
 
-        self.send_response(204)
+        # Không trả lời preflight CORS: mọi request khác origin đều bị trình duyệt chặn.
 
-        self.end_headers()
+        self.send_error(403, "CORS not allowed")
 
 
 
     def do_GET(self):
+
+        if self._reject_foreign_request(is_post=False):
+
+            return
 
         parsed = urllib.parse.urlparse(self.path)
 
@@ -1657,6 +1713,10 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
     def do_POST(self):
 
         global LATEST_MOCAP
+
+        if self._reject_foreign_request(is_post=True):
+
+            return
 
         length = int(self.headers.get("Content-Length", "0"))
 

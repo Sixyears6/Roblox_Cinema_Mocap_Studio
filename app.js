@@ -7751,7 +7751,7 @@ async function runSingleLearnClip(file) {
 
     await new Promise((r) => setTimeout(r, 320));
 
-    const stRes = await fetch(`/api/analyze_status?job_id=${encodeURIComponent(jobId)}`);
+    const stRes = await fetch(`/api/analyze_status?job=${encodeURIComponent(jobId)}`);
 
     const st = await stRes.json();
 
