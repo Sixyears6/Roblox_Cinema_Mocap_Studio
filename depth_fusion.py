@@ -1,0 +1,362 @@
+import math
+import threading
+from pathlib import Path
+
+import cv2
+import numpy as np
+import onnxruntime as ort
+
+ort.set_default_logger_severity(3)
+
+MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 3, 1, 1)
+STD = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(1, 3, 1, 1)
+
+LIMB_CHAINS = [
+    (11, 13, 15, 0.27, 0.25),
+    (12, 14, 16, 0.27, 0.25),
+    (23, 25, 27, 0.40, 0.39),
+    (24, 26, 28, 0.40, 0.39),
+]
+
+
+def _pearson(pairs: list) -> float:
+    if len(pairs) < 8:
+        return 0.0
+    xs = np.array([p[0] for p in pairs], dtype=np.float64)
+    ys = np.array([p[1] for p in pairs], dtype=np.float64)
+    if float(xs.std()) < 1e-6 or float(ys.std()) < 1e-6:
+        return 0.0
+    return float(np.corrcoef(xs, ys)[0, 1])
+
+
+class DepthAnythingV2Engine:
+    def __init__(self, model_path: Path, use_dml: bool = True, device_id: int = 1, input_size: int = 252):
+        self.model_path = Path(model_path)
+        self.input_size = input_size
+        self.lock = threading.Lock()
+        self.session = None
+        self.input_name = "pixel_values"
+        self.ready = False
+        self.last_depth_stats = None
+
+        if not self.model_path.exists():
+            return
+
+        so = ort.SessionOptions()
+        so.log_severity_level = 3
+        if use_dml:
+            so.enable_mem_pattern = False
+            so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+            providers = [("DmlExecutionProvider", {"device_id": device_id}), "CPUExecutionProvider"]
+        else:
+            providers = ["CPUExecutionProvider"]
+
+        self.session = ort.InferenceSession(str(self.model_path), sess_options=so, providers=providers)
+        self.input_name = self.session.get_inputs()[0].name
+        dummy = np.zeros((1, 3, self.input_size, self.input_size), dtype=np.float32)
+        self.session.run(None, {self.input_name: dummy})
+        self.ready = True
+
+    def infer_depth_map(self, bgr: np.ndarray) -> np.ndarray | None:
+        if not self.ready or self.session is None:
+            return None
+        s = self.input_size
+        rgb = cv2.cvtColor(cv2.resize(bgr, (s, s), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
+        x = rgb.astype(np.float32) / 255.0
+        x = np.transpose(x, (2, 0, 1))[None, ...]
+        x = (x - MEAN) / STD
+        with self.lock:
+            out = self.session.run(None, {self.input_name: x})[0]
+        return np.squeeze(out).astype(np.float32)
+
+    @staticmethod
+    def _sample_fg_depth(dmap: np.ndarray, nx: float, ny: float, radius: int = 4) -> float:
+        h, w = dmap.shape[:2]
+        cx = int(np.clip(round(nx * (w - 1)), 0, w - 1))
+        cy = int(np.clip(round(ny * (h - 1)), 0, h - 1))
+        x0, x1 = max(0, cx - radius), min(w, cx + radius + 1)
+        y0, y1 = max(0, cy - radius), min(h, cy + radius + 1)
+        patch = dmap[y0:y1, x0:x1]
+        if patch.size == 0:
+            return 0.0
+        return float(np.median(patch))
+
+    def fuse_sequence_depth(self, frames: list, frames_bgr: list, max_actors: int = 4, learned_depth_cfg: dict = None) -> list:
+        if not frames:
+            self.last_depth_stats = None
+            return frames
+
+        per_actor_samples = [
+            {
+                **{(r, m): [] for r, m, _, _, _ in LIMB_CHAINS},
+                **{(m, t): [] for _, m, t, _, _ in LIMB_CHAINS},
+            }
+            for _ in range(max_actors)
+        ]
+
+        for fr in frames:
+            wlms = fr.get("worldLandmarks") or []
+            l2ds = fr.get("landmarks") or []
+            paired = sorted(
+                zip(wlms, l2ds),
+                key=lambda wl: 0.5 * (wl[1][11]["x"] + wl[1][12]["x"]),
+            )[:max_actors]
+            for a_slot, (wlm, l2d) in enumerate(paired):
+                s_map = per_actor_samples[a_slot]
+                for r_i, m_i, t_i, _, _ in LIMB_CHAINS:
+                    if l2d[r_i].get("visibility", 0) >= 0.40 and l2d[m_i].get("visibility", 0) >= 0.40:
+                        d_rm = math.hypot(wlm[m_i]["x"] - wlm[r_i]["x"], wlm[m_i]["y"] - wlm[r_i]["y"])
+                        if 0.06 < d_rm < 0.65:
+                            s_map[(r_i, m_i)].append(d_rm)
+                    if l2d[m_i].get("visibility", 0) >= 0.40 and l2d[t_i].get("visibility", 0) >= 0.40:
+                        d_mt = math.hypot(wlm[t_i]["x"] - wlm[m_i]["x"], wlm[t_i]["y"] - wlm[m_i]["y"])
+                        if 0.06 < d_mt < 0.65:
+                            s_map[(m_i, t_i)].append(d_mt)
+
+        actor_len_maps = []
+        for a_slot in range(max_actors):
+            s_map = per_actor_samples[a_slot]
+            t_map = {}
+            for (r_l, m_l, t_l, def_u, def_l), (r_r, m_r, t_r, _, _) in [
+                (LIMB_CHAINS[0], LIMB_CHAINS[1]),
+                (LIMB_CHAINS[2], LIMB_CHAINS[3]),
+            ]:
+                u_pool = s_map[(r_l, m_l)] + s_map[(r_r, m_r)]
+                l_pool = s_map[(m_l, t_l)] + s_map[(m_r, t_r)]
+                u_len = float(np.percentile(u_pool, 90)) if len(u_pool) >= 4 else def_u
+                l_len = float(np.percentile(l_pool, 90)) if len(l_pool) >= 4 else def_l
+                t_map[(r_l, m_l)] = t_map[(r_r, m_r)] = u_len
+                t_map[(m_l, t_l)] = t_map[(m_r, t_r)] = l_len
+            actor_len_maps.append(t_map)
+
+        cached_dmap = None
+        smooth_actor_z = {}
+        prev_signs = {}
+        cfg = learned_depth_cfg or {}
+        z_depth_gain = float(cfg.get("depth_gain", 0.85))
+        arm_z_scale = float(cfg.get("arm_z_scale", 1.0))
+        leg_z_scale = float(cfg.get("leg_z_scale", 1.0))
+        z_hold = float(np.clip(float(cfg.get("z_smooth", 0.65)), 0.15, 0.92))
+        sign_flip_hi = float(cfg.get("sign_flip_hi", 0.08))
+        sign_flip_lo = float(cfg.get("sign_flip_lo", -0.10))
+        flex_budget = cfg.get("flex_budget")
+        flex_budget = None if flex_budget is None else float(np.clip(float(flex_budget), 0.05, 1.0))
+        depth_pairs = []
+        arm_ratios = []
+        leg_ratios = []
+        sign_holds = 0
+        sign_flips = 0
+
+        for idx, fr in enumerate(frames):
+            wlms = fr.get("worldLandmarks") or []
+            l2ds = fr.get("landmarks") or []
+            if not wlms:
+                continue
+
+            if self.ready and idx < len(frames_bgr):
+                if cached_dmap is None or fr.get("cut") or (idx % 2 == 0):
+                    cached_dmap = self.infer_depth_map(frames_bgr[idx])
+            dmap = cached_dmap
+
+            d_mid = 0.0
+            d_spread = 1.0
+            if dmap is not None:
+                d_lo = float(np.percentile(dmap, 15))
+                d_hi = float(np.percentile(dmap, 95))
+                d_spread = max(1e-4, (d_hi - d_lo) * 0.5)
+                d_mid = 0.5 * (d_lo + d_hi)
+
+            order = sorted(
+                range(min(len(wlms), max_actors)),
+                key=lambda k: 0.5 * (l2ds[k][11]["x"] + l2ds[k][12]["x"]),
+            )
+            for a_slot, orig_k in enumerate(order):
+                wlm, l2d = wlms[orig_k], l2ds[orig_k]
+                true_len_map = actor_len_maps[a_slot]
+                torso_pts = [i for i in (11, 12, 23, 24) if l2d[i].get("visibility", 0) >= 0.32]
+                if not torso_pts:
+                    continue
+
+                d_torso = None
+                if dmap is not None:
+                    tx = float(np.mean([l2d[i]["x"] for i in torso_pts]))
+                    ty = float(np.mean([l2d[i]["y"] for i in torso_pts]))
+                    d_torso = self._sample_fg_depth(dmap, tx, ty, radius=4)
+
+                target_shift_z = 0.0
+                if dmap is not None and d_torso is not None:
+                    norm_rel = float(np.clip((d_torso - d_mid) / d_spread, -1.5, 1.5))
+                    target_shift_z = -norm_rel * z_depth_gain
+
+                if fr.get("cut") or a_slot not in smooth_actor_z:
+                    smooth_actor_z[a_slot] = target_shift_z
+                else:
+                    smooth_actor_z[a_slot] = smooth_actor_z[a_slot] * z_hold + target_shift_z * (1.0 - z_hold)
+
+                shift_z = smooth_actor_z[a_slot]
+
+                for i in range(len(wlm)):
+                    wlm[i]["z"] = round(float(wlm[i]["z"]) * 0.65 + shift_z, 4)
+                    l2d[i]["z"] = wlm[i]["z"]
+
+                for r_i, m_i, t_i, def_u, def_l in LIMB_CHAINS:
+                    is_leg = r_i in (23, 24)
+                    L_u = true_len_map.get((r_i, m_i), def_u)
+                    L_l = true_len_map.get((m_i, t_i), def_l)
+
+                    if l2d[r_i].get("visibility", 0) < 0.32 or l2d[m_i].get("visibility", 0) < 0.32:
+                        continue
+                    xy_u = math.hypot(wlm[m_i]["x"] - wlm[r_i]["x"], wlm[m_i]["y"] - wlm[r_i]["y"])
+                    dz_u_raw = float(wlm[m_i]["z"] - wlm[r_i]["z"])
+                    ratio_u = xy_u / max(0.08, L_u)
+
+                    if ratio_u >= 0.94:
+                        dz_u = float(np.clip(dz_u_raw * 0.25, -0.05, 0.05))
+                    else:
+                        py_u = math.sqrt(max(0.0, L_u * L_u - xy_u * xy_u))
+                        blend_f = float(np.clip((0.94 - ratio_u) / 0.24, 0.0, 1.0))
+                        k_sign_u = (a_slot, r_i, m_i)
+                        sign_u = prev_signs.get(k_sign_u, -1.0 if dz_u_raw <= 0.02 else 1.0)
+                        if fr.get("cut"):
+                            sign_u = -1.0 if dz_u_raw <= 0.02 else 1.0
+                        if dmap is not None and d_torso is not None:
+                            d_m = self._sample_fg_depth(dmap, l2d[m_i]["x"], l2d[m_i]["y"], radius=3)
+                            delta_d = (d_m - d_torso) / d_spread
+                            if delta_d > sign_flip_hi:
+                                sign_u = -1.0
+                            elif delta_d < sign_flip_lo:
+                                sign_u = 1.0
+                            if ratio_u < 0.88 and l2d[m_i].get("visibility", 0) >= 0.45:
+                                depth_pairs.append((abs(delta_d), py_u))
+                                if abs(dz_u_raw) > 0.04:
+                                    (leg_ratios if is_leg else arm_ratios).append(float(np.clip(py_u / abs(dz_u_raw), 0.55, 1.45)))
+                        prev_su = prev_signs.get(k_sign_u)
+                        if prev_su is not None and not fr.get("cut"):
+                            if sign_u == prev_su:
+                                sign_holds += 1
+                            else:
+                                sign_flips += 1
+                        prev_signs[k_sign_u] = sign_u
+                        scale_u = leg_z_scale if is_leg else arm_z_scale
+                        dz_u = sign_u * py_u * scale_u * (0.35 + 0.65 * blend_f)
+                        if flex_budget is not None:
+                            gate_u = float(np.clip((float(l2d[m_i].get("visibility", 0.0)) - 0.32) / 0.45, 0.2, 1.0))
+                            dz_u *= flex_budget * gate_u
+
+                    wlm[m_i]["z"] = round(float(wlm[r_i]["z"]) + dz_u, 4)
+                    l2d[m_i]["z"] = wlm[m_i]["z"]
+
+                    if l2d[t_i].get("visibility", 0) < 0.32:
+                        continue
+                    xy_l = math.hypot(wlm[t_i]["x"] - wlm[m_i]["x"], wlm[t_i]["y"] - wlm[m_i]["y"])
+                    dz_l_raw = float(wlm[t_i]["z"] - wlm[m_i]["z"])
+                    ratio_l = xy_l / max(0.08, L_l)
+
+                    if ratio_l >= 0.94:
+                        dz_l = float(np.clip(dz_l_raw * 0.25, -0.05, 0.05))
+                    else:
+                        py_l = math.sqrt(max(0.0, L_l * L_l - xy_l * xy_l))
+                        blend_l = float(np.clip((0.94 - ratio_l) / 0.24, 0.0, 1.0))
+                        if is_leg:
+                            sign_l = 1.0 if dz_l_raw >= -0.05 else -1.0
+                        else:
+                            k_sign_l = (a_slot, m_i, t_i)
+                            sign_l = prev_signs.get(k_sign_l, -1.0 if dz_l_raw <= 0.08 else 1.0)
+                            if fr.get("cut"):
+                                sign_l = -1.0 if dz_l_raw <= 0.08 else 1.0
+                            if dmap is not None and d_torso is not None:
+                                d_t = self._sample_fg_depth(dmap, l2d[t_i]["x"], l2d[t_i]["y"], radius=3)
+                                delta_dt = (d_t - d_torso) / d_spread
+                                if delta_dt > sign_flip_hi or dz_u < -0.05:
+                                    sign_l = -1.0
+                                elif delta_dt < sign_flip_lo and dz_u > 0.05:
+                                    sign_l = 1.0
+                                if ratio_l < 0.88 and l2d[t_i].get("visibility", 0) >= 0.45:
+                                    depth_pairs.append((abs(delta_dt), py_l))
+                        if not is_leg and ratio_u < 0.65 and ratio_l < 0.65 and sign_u < 0:
+                            sign_l = -1.0
+                        if not is_leg:
+                            prev_sl = prev_signs.get(k_sign_l)
+                            if prev_sl is not None and not fr.get("cut"):
+                                if sign_l == prev_sl:
+                                    sign_holds += 1
+                                else:
+                                    sign_flips += 1
+                            prev_signs[k_sign_l] = sign_l
+                        scale_l = leg_z_scale if is_leg else arm_z_scale
+                        dz_l = sign_l * py_l * scale_l * (0.35 + 0.65 * blend_l)
+                        if flex_budget is not None:
+                            gate_l = float(np.clip((float(l2d[t_i].get("visibility", 0.0)) - 0.32) / 0.45, 0.2, 1.0))
+                            dz_l *= flex_budget * gate_l
+
+                    wlm[t_i]["z"] = round(float(wlm[m_i]["z"]) + dz_l, 4)
+                    l2d[t_i]["z"] = wlm[t_i]["z"]
+
+                # Post-Process Pass: Occlusion-Aware Front/Back + Anti-Torso-Clip!
+                # If a clearly visible wrist/elbow projects inside the 2D torso silhouette,
+                # it is IN FRONT of the body (negative Z in camera space), never behind the back!
+                sh_vis = [i for i in (11, 12, 23, 24) if l2d[i].get("visibility", 0) >= 0.32]
+                if len(sh_vis) >= 3:
+                    tx_min = min(l2d[i]["x"] for i in sh_vis) - 0.025
+                    tx_max = max(l2d[i]["x"] for i in sh_vis) + 0.025
+                    ty_min = min(l2d[i]["y"] for i in sh_vis) - 0.02
+                    ty_max = max(l2d[i]["y"] for i in sh_vis) + 0.04
+                    torso_z = float(np.mean([wlm[i]["z"] for i in sh_vis]))
+                    torso_x = float(np.mean([wlm[i]["x"] for i in sh_vis]))
+
+                    for sh_i, el_i, wr_i in ((11, 13, 15), (12, 14, 16)):
+                        if l2d[sh_i].get("visibility", 0) < 0.32 or l2d[wr_i].get("visibility", 0) < 0.32:
+                            continue
+                        wx, wy = l2d[wr_i]["x"], l2d[wr_i]["y"]
+                        w_vis = l2d[wr_i].get("visibility", 0.0)
+                        inside_torso_2d = (tx_min <= wx <= tx_max) and (ty_min <= wy <= ty_max)
+                        if inside_torso_2d:
+                            # Clearly visible hand over torso -> MUST be in front (-Z), else occluded behind (+Z)
+                            target_wr_z = (torso_z - 0.19) if w_vis >= 0.45 else (torso_z + 0.17)
+                            if (w_vis >= 0.45 and wlm[wr_i]["z"] > target_wr_z) or (w_vis < 0.45 and wlm[wr_i]["z"] < target_wr_z):
+                                wlm[wr_i]["z"] = round(target_wr_z, 4)
+                                l2d[wr_i]["z"] = wlm[wr_i]["z"]
+                                if wlm[el_i]["z"] > torso_z + 0.06 and w_vis >= 0.45:
+                                    wlm[el_i]["z"] = round(0.5 * (wlm[sh_i]["z"] + target_wr_z), 4)
+                                    l2d[el_i]["z"] = wlm[el_i]["z"]
+                        else:
+                            # Anti-Body-Clip: prevent forearm/wrist from slicing inside torso thickness
+                            if abs(wlm[wr_i]["x"] - torso_x) < 0.22 and ty_min <= wy <= ty_max:
+                                dz_t = wlm[wr_i]["z"] - torso_z
+                                if abs(dz_t) < 0.14:
+                                    wlm[wr_i]["z"] = round(torso_z + (-0.16 if dz_t <= 0.02 else 0.16), 4)
+                                    l2d[wr_i]["z"] = wlm[wr_i]["z"]
+
+        bone_cvs = []
+        for s_map in per_actor_samples:
+            for pool in s_map.values():
+                if len(pool) >= 6:
+                    mu = float(np.mean(pool))
+                    if mu > 1e-4:
+                        bone_cvs.append(float(np.std(pool) / mu))
+        bone_cv = float(np.median(bone_cvs)) if bone_cvs else None
+        corr = _pearson(depth_pairs)
+        sign_n = sign_holds + sign_flips
+        sign_stability = (sign_holds / sign_n) if sign_n else 0.0
+        if len(depth_pairs) >= 4:
+            num = sum(dr * td for dr, td in depth_pairs)
+            den = sum(dr * dr for dr, _ in depth_pairs)
+            est_gain = float(np.clip(num / max(1e-4, den), 0.35, 1.85))
+            mae = float(np.mean([abs(dr * z_depth_gain - td) for dr, td in depth_pairs]))
+        else:
+            est_gain = None
+            mae = None
+        self.last_depth_stats = {
+            "samples": len(depth_pairs),
+            "est_depth_gain": None if est_gain is None else round(est_gain, 4),
+            "est_arm_z_scale": round(float(np.median(arm_ratios)), 4) if arm_ratios else None,
+            "est_leg_z_scale": round(float(np.median(leg_ratios)), 4) if leg_ratios else None,
+            "depth_mae": None if mae is None else round(mae, 4),
+            "depth_corr": round(corr, 4),
+            "sign_stability": round(sign_stability, 4),
+            "sign_holds": sign_holds,
+            "sign_flips": sign_flips,
+            "bone_cv": None if bone_cv is None else round(bone_cv, 4),
+        }
+
+        return frames

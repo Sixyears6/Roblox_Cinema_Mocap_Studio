@@ -1,0 +1,988 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Roblox Cinema Mocap Studio — Blender DCC Workspace</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-workspace: #1D1D1D;
+      --bg-panel: #282828;
+      --bg-subpanel: #303030;
+      --bg-input: #3D3D3D;
+      --bg-input-hover: #4A4A4A;
+      --border-hard: #141414;
+      --border-soft: #3A3A3A;
+      --text-main: #E6E6E6;
+      --text-muted: #9E9E9E;
+      --accent: #4772B3;
+      --accent-hover: #5685CC;
+      --accent-bg: rgba(71, 114, 179, 0.22);
+      --warn: #D9822B;
+      --warn-bg: rgba(217, 130, 43, 0.16);
+      --header-h: 46px;
+      --inspector-w: 310px;
+      --timeline-h: 188px;
+      --radius: 4px;
+      --ink: #E6E6E6;
+      --ink-muted: #9E9E9E;
+      --surface: #282828;
+      --surface-alt: #303030;
+      --border: #3A3A3A;
+      --ochre: #D9822B;
+      --ochre-bg: rgba(217, 130, 43, 0.16);
+    }
+
+    body.light-theme {
+      --bg-workspace: #E6E6E6;
+      --bg-panel: #F2F2F2;
+      --bg-subpanel: #E8E8E8;
+      --bg-input: #FFFFFF;
+      --bg-input-hover: #DCDCDC;
+      --border-hard: #C4C4C4;
+      --border-soft: #CFCFCF;
+      --text-main: #1D1D1D;
+      --text-muted: #5A5A5A;
+      --ink: #1D1D1D;
+      --ink-muted: #5A5A5A;
+      --surface: #F2F2F2;
+      --surface-alt: #E8E8E8;
+      --border: #CFCFCF;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: var(--bg-workspace);
+      color: var(--text-main);
+      font-family: 'Inter', 'Segoe UI', sans-serif;
+      font-size: 12px;
+      line-height: 1.35;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: var(--bg-panel); }
+    ::-webkit-scrollbar-thumb { background: #4A4A4A; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #5E5E5E; }
+
+    .dcc-root {
+      display: grid;
+      grid-template-rows: var(--header-h) 1fr var(--timeline-h);
+      grid-template-columns: 1fr var(--inspector-w);
+      grid-template-areas:
+        "header header"
+        "viewport inspector"
+        "timeline inspector";
+      width: 100vw;
+      height: 100vh;
+      background: var(--border-hard);
+      gap: 1px;
+    }
+
+    .dcc-header {
+      grid-area: header;
+      background: var(--bg-panel);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px;
+      gap: 10px;
+      border-bottom: 1px solid var(--border-hard);
+      z-index: 50;
+    }
+
+    .hdr-left, .hdr-center, .hdr-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .brand-title {
+      font-weight: 600;
+      font-size: 12.5px;
+      letter-spacing: -0.01em;
+      color: var(--text-main);
+      white-space: nowrap;
+    }
+
+    .hdr-left { flex: 1; min-width: 0; }
+    .status-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 7px;
+      border-radius: var(--radius);
+      background: var(--bg-subpanel);
+      border: 1px solid var(--border-soft);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      color: var(--text-muted);
+      max-width: 168px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--warn);
+      flex-shrink: 0;
+    }
+    .status-dot.ready { background: var(--accent); }
+
+    .hdr-progress {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: 1;
+      min-width: 80px;
+    }
+
+    .progress-bar {
+      width: 72px;
+      height: 4px;
+      background: var(--bg-input);
+      border-radius: 2px;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .progress-fill {
+      width: 0%;
+      height: 100%;
+      background: var(--accent);
+      transition: width 0.12s ease;
+    }
+    #logLine {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: none;
+      flex: 1;
+      min-width: 0;
+    }
+
+    button {
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 4px 9px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border-hard);
+      background: var(--bg-input);
+      color: var(--text-main);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.1s ease;
+    }
+    button:hover:not(:disabled) { background: var(--bg-input-hover); }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    button.primary {
+      background: var(--accent);
+      border-color: #2E4B78;
+      color: #FFFFFF;
+    }
+    button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+    button.primary:disabled { opacity: 0.72; }
+    button.ochre {
+      background: var(--warn-bg);
+      border-color: var(--warn);
+      color: var(--warn);
+    }
+    button.ochre:hover:not(:disabled) { background: rgba(217, 130, 43, 0.28); }
+
+    .export-wrap { position: relative; }
+    .export-menu {
+      position: absolute;
+      top: calc(100% + 4px);
+      right: 0;
+      width: 205px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border-soft);
+      border-radius: var(--radius);
+      padding: 4px;
+      display: none;
+      flex-direction: column;
+      gap: 3px;
+      z-index: 100;
+    }
+    .export-menu.open { display: flex; }
+    .export-menu button {
+      width: 100%;
+      text-align: left;
+      padding: 6px 8px;
+      background: transparent;
+      border-color: transparent;
+    }
+    .export-menu button:hover:not(:disabled) { background: var(--bg-input); }
+
+    .dcc-viewport {
+      grid-area: viewport;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 1px;
+      background: var(--border-hard);
+      min-height: 0;
+      min-width: 0;
+    }
+
+    .vp-pane {
+      position: relative;
+      background: #161616;
+      overflow: hidden;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    #refVideo, #refImage {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: none;
+    }
+
+    #overlayCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    .dropzone {
+      position: absolute;
+      inset: 18px;
+      border: 1.5px dashed #6d93cf;
+      border-radius: 8px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      color: #d7d7d7;
+      background: rgba(71, 114, 179, 0.1);
+      cursor: pointer;
+      text-align: center;
+      padding: 18px;
+    }
+    .dropzone strong { font-size: 16px; color: #fff; font-weight: 600; }
+    .dropzone .dz-steps { max-width: 280px; font-size: 12.5px; line-height: 1.45; color: #c5c5c5; }
+    .dropzone:hover, .dropzone.dragover {
+      border-color: var(--accent);
+      background: var(--accent-bg);
+      color: var(--text-main);
+    }
+
+    #threeContainer {
+      width: 100%;
+      height: 100%;
+      position: relative;
+    }
+
+    #shortsGuide {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 50%;
+      transform: translateX(-50%);
+      aspect-ratio: 9 / 16;
+      border-left: 1px dashed var(--warn);
+      border-right: 1px dashed var(--warn);
+      pointer-events: none;
+      display: none;
+    }
+
+    .vp-hud {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      z-index: 15;
+      pointer-events: none;
+      background: rgba(24, 24, 24, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: var(--radius);
+      padding: 5px 8px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      font-variant-numeric: tabular-nums;
+      color: #D8D8D8;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      line-height: 1.4;
+    }
+    .vp-hud.right-hud { left: 8px; top: auto; bottom: 8px; }
+    .vp-hud-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .vp-hud-title { color: #FFFFFF; font-weight: 600; }
+    .vp-hud-dim { color: #9E9E9E; }
+
+    .vp-top-actions {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(24, 24, 24, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: var(--radius);
+      padding: 3px 6px;
+    }
+
+    .badge {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 3px;
+      background: var(--bg-subpanel);
+      color: var(--text-muted);
+    }
+    .badge.active { background: var(--accent-bg); color: #9EC5FE; }
+
+    #blenderToolbar {
+      position: absolute;
+      left: 8px;
+      top: 8px;
+      z-index: 20;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      background: rgba(29, 29, 29, 0.86);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: var(--radius);
+      padding: 3px;
+    }
+    #blenderToolbar button {
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      font-size: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 3px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: #D6D6D6;
+    }
+    #blenderToolbar button:hover { background: rgba(255, 255, 255, 0.1); }
+    #blenderToolbar .tb-sep { height: 1px; background: rgba(255, 255, 255, 0.1); margin: 2px 0; }
+
+    .dcc-inspector {
+      grid-area: inspector;
+      background: var(--bg-panel);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .insp-tabs {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      background: var(--bg-workspace);
+      border-bottom: 1px solid var(--border-hard);
+      flex-shrink: 0;
+    }
+
+    .insp-tab {
+      border: none;
+      border-radius: 0;
+      background: transparent;
+      color: var(--text-muted);
+      padding: 8px 4px;
+      font-size: 11.5px;
+      font-weight: 500;
+      border-bottom: 2px solid transparent;
+    }
+    .insp-tab:hover { background: var(--bg-subpanel); color: var(--text-main); }
+    .insp-tab.active {
+      background: var(--bg-panel);
+      color: var(--text-main);
+      border-bottom-color: var(--accent);
+    }
+
+    .insp-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .tab-pane { display: none; flex-direction: column; gap: 8px; }
+    .tab-pane.active { display: flex; }
+
+    .sub-box {
+      background: var(--bg-subpanel);
+      border: 1px solid var(--border-soft);
+      border-radius: var(--radius);
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .sub-title {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+      padding-bottom: 4px;
+      border-bottom: 1px solid var(--border-soft);
+    }
+
+    .prop-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .prop-label {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    select, input[type="text"], input[type="number"] {
+      font-family: 'Inter', sans-serif;
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      padding: 4px 6px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border-hard);
+      background: var(--bg-input);
+      color: var(--text-main);
+      outline: none;
+    }
+    select:focus, input[type="text"]:focus, input[type="number"]:focus {
+      border-color: var(--accent);
+    }
+
+    .toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      color: var(--text-main);
+      cursor: pointer;
+    }
+
+    input[type="checkbox"] {
+      appearance: none;
+      -webkit-appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 3px;
+      border: 1px solid var(--border-hard);
+      background: var(--bg-input);
+      cursor: pointer;
+      position: relative;
+      flex-shrink: 0;
+    }
+    input[type="checkbox"]:checked {
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+    input[type="checkbox"]:checked::after {
+      content: '';
+      position: absolute;
+      left: 4px;
+      top: 1px;
+      width: 4px;
+      height: 8px;
+      border: solid #FFFFFF;
+      border-width: 0 1.8px 1.8px 0;
+      transform: rotate(45deg);
+    }
+
+    input[type="range"] {
+      appearance: none;
+      -webkit-appearance: none;
+      height: 18px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-hard);
+      border-radius: var(--radius);
+      outline: none;
+      cursor: ew-resize;
+      overflow: hidden;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      appearance: none;
+      -webkit-appearance: none;
+      width: 8px;
+      height: 18px;
+      background: var(--accent);
+      box-shadow: -200px 0 0 200px rgba(71, 114, 179, 0.35);
+      cursor: ew-resize;
+    }
+
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+    .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px; }
+
+    .axis-row {
+      display: grid;
+      grid-template-columns: 16px 1fr 44px;
+      align-items: center;
+      gap: 6px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+    }
+    .axis-val { text-align: right; color: var(--text-main); }
+
+    #rsiStrip {
+      display: none;
+      padding: 6px 8px;
+      border-radius: var(--radius);
+      background: var(--bg-workspace);
+      border: 1px solid var(--border-soft);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      color: var(--text-main);
+      line-height: 1.45;
+      word-break: break-word;
+    }
+
+    #ppFlagList {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      max-height: 175px;
+      overflow-y: auto;
+      padding: 4px;
+      background: var(--bg-workspace);
+      border: 1px solid var(--border-hard);
+      border-radius: var(--radius);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+    #ppFlagList button {
+      width: 100%;
+      text-align: left;
+      padding: 4px 6px !important;
+      font-size: 10.5px !important;
+      border: 1px solid transparent !important;
+      background: var(--bg-subpanel) !important;
+      color: var(--warn) !important;
+      border-radius: 3px;
+      font-family: 'JetBrains Mono', monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    #ppFlagList button:hover { background: var(--bg-input) !important; }
+
+    .dcc-timeline {
+      grid-area: timeline;
+      background: var(--bg-panel);
+      display: flex;
+      flex-direction: column;
+      padding: 6px 10px;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .tl-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+    .tl-legend {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .tl-legend i {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      margin-right: 4px;
+      vertical-align: -1px;
+    }
+    .lg-sample { background: #8e8c86; }
+    .lg-key { background: #f5b041; transform: rotate(45deg); }
+    .lg-err { background: #e05252; transform: rotate(45deg); }
+    .lg-play { width: 2px; height: 10px; background: #4772b3; vertical-align: -2px; }
+    .field-hint {
+      margin: 4px 0 0;
+      font-size: 11px;
+      line-height: 1.4;
+      color: var(--text-muted);
+    }
+
+    .tl-controls {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+    }
+    .tl-controls button { padding: 3px 8px; font-size: 11px; }
+
+    #kfTimeLabel {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-main);
+      background: var(--bg-workspace);
+      border: 1px solid var(--border-hard);
+      border-radius: var(--radius);
+      padding: 3px 8px;
+    }
+
+    #kfTimelineCanvas {
+      width: 100%;
+      flex: 1;
+      min-height: 84px;
+      display: block;
+      border-radius: var(--radius);
+      border: 1px solid var(--border-hard);
+      background: #181818;
+      cursor: ew-resize;
+      touch-action: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="dcc-root">
+    <header class="dcc-header">
+      <div class="hdr-left">
+        <span class="brand-title">Roblox Mocap Studio</span>
+        <span class="status-chip">
+          <span class="status-dot" id="aiDot"></span>
+          <span id="aiStatusText">Khởi tạo AI...</span>
+        </span>
+        <div class="hdr-progress">
+          <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+          <span id="logLine">Thả video bên trái, rồi bấm Quét</span>
+        </div>
+      </div>
+
+      <div class="hdr-center">
+        <button id="btnSelectVideo" type="button">Chọn Video</button>
+        <button id="btnPlayPause" type="button" disabled>Phát / Dừng</button>
+        <button id="btnCapture" type="button" class="primary" disabled>Quét &amp; Ghi (GPU)</button>
+      </div>
+
+      <div class="hdr-right">
+        <div class="export-wrap">
+          <button id="btnExportMenu" type="button">Xuất / Export ▾</button>
+          <div class="export-menu" id="exportMenu">
+            <button id="btnOpenBlender" type="button" class="primary" disabled>Mở Blender 5.3</button>
+            <button id="btnExportBlender" type="button" disabled>Tải Script Blender (.py)</button>
+            <button id="btnExportRoblox" type="button" disabled>Xuất Roblox Studio (.lua)</button>
+            <button id="btnReloadSceneSet" type="button">Nạp Bối Cảnh 3D (AI)</button>
+            <button id="btnSaveDiag" type="button" disabled>Gửi Log Chẩn Đoán AI</button>
+          </div>
+        </div>
+        <button id="btnThemeToggle" type="button" title="Đổi nền sáng/tối">Tối</button>
+      </div>
+    </header>
+
+    <main class="dcc-viewport">
+      <section class="vp-pane">
+        <div class="vp-hud">
+          <div class="vp-hud-row">
+            <span class="vp-hud-title">2D Video</span>
+            <span class="badge" id="videoMetaBadge">Chưa có video</span>
+          </div>
+          <div class="vp-hud-row">
+            <span id="mShotType">—</span>
+            <span class="vp-hud-dim">·</span>
+            <span id="mFocal">50mm</span>
+            <span class="vp-hud-dim">·</span>
+            <span id="mConfidence">0%</span>
+            <span class="vp-hud-dim">·</span>
+            <span><span id="mFrames">0</span> mẫu</span>
+          </div>
+        </div>
+
+        <div class="dropzone" id="dropzone">
+          <strong>Thả video vào đây</strong>
+          <span class="dz-steps">1. Chọn video · 2. Bấm Quét · 3. Sửa những key vàng nếu tư thế sai</span>
+          <span>MP4 · WebM · GIF · PNG · JPG</span>
+        </div>
+        <video id="refVideo" playsinline muted></video>
+        <img id="refImage" alt="Reference" />
+        <canvas id="overlayCanvas"></canvas>
+        <input type="file" id="fileInput" accept="video/*,image/*" hidden />
+      </section>
+
+      <section class="vp-pane">
+        <div id="threeContainer"></div>
+
+        <div id="blenderToolbar">
+          <button id="btnToolSelect" type="button" title="Chọn / Xoay Camera (Esc)" style="background:rgba(71,114,179,0.4);color:#fff;">↖</button>
+          <button id="btnToolMove" type="button" title="Di chuyển Hông (G)">✥</button>
+          <button id="btnToolRotate" type="button" title="Xoay Khớp (R)">↻</button>
+          <div class="tb-sep"></div>
+          <button id="btnToolReset" type="button" title="Reset khớp 0°">↺</button>
+          <button id="btnToolUndo" type="button" title="Hoàn tác">↶</button>
+        </div>
+
+        <div class="vp-hud right-hud">
+          <div class="vp-hud-row">
+            <span class="vp-hud-title">Nhân vật 3D</span>
+            <span class="badge active" id="formatBadge">16:9</span>
+          </div>
+          <div class="vp-hud-row">
+            <span>Thân: <strong id="mTorso">0°</strong></span>
+            <span>Tay: <strong id="mArms">0° / 0°</strong></span>
+            <span>Cam: <strong id="mCam">0.0 / 50mm</strong></span>
+          </div>
+        </div>
+
+        <div class="vp-top-actions">
+          <label class="toggle" style="font-size:11px;">
+            <input type="checkbox" id="chkShowBones" checked />
+            Xương
+          </label>
+          <button id="btnLoadAsset" type="button" style="padding:2px 7px;font-size:11px;">Nạp Rig</button>
+          <input type="file" id="assetInput" accept=".blend,.zip,.obj,.mtl,.png,.jpg,.jpeg,.glb,.gltf,.fbx" multiple hidden />
+        </div>
+
+        <div id="shortsGuide"></div>
+      </section>
+    </main>
+
+    <section class="dcc-timeline">
+      <div class="tl-bar">
+        <div class="tl-controls">
+          <button id="btnKfFirst" type="button" title="Về giây đầu" disabled>Đầu</button>
+          <button id="btnKfPrevKey" type="button" title="Key vàng trước" disabled>Key trước</button>
+          <button id="btnKfPrev" type="button" title="Lùi 1 mẫu" disabled>−1</button>
+          <button id="btnKfPlayToggle" type="button" title="Phát / Dừng" disabled>Phát</button>
+          <button id="btnKfNext" type="button" title="Tiến 1 mẫu" disabled>+1</button>
+          <button id="btnKfNextKey" type="button" title="Key vàng sau" disabled>Key sau</button>
+          <button id="btnKfLast" type="button" title="Đến giây cuối" disabled>Cuối</button>
+          <button id="btnKfMarkKey" type="button" class="ochre" style="margin-left:6px;" disabled>Đánh dấu</button>
+        </div>
+        <span id="kfTimeLabel">Chưa quét · 24 mẫu/giây</span>
+      </div>
+      <div class="tl-legend">
+        <span><i class="lg-sample"></i>mẫu quét — 1 giây có nhiều mẫu</span>
+        <span><i class="lg-key"></i>key bạn sửa</span>
+        <span><i class="lg-err"></i>mẫu lỗi</span>
+        <span><i class="lg-play"></i>đang xem</span>
+      </div>
+      <canvas id="kfTimelineCanvas" height="92"></canvas>
+      <input type="range" id="kfScrubber" min="0" max="0" step="1" value="0" hidden />
+    </section>
+
+    <aside class="dcc-inspector">
+      <div class="insp-tabs">
+        <button type="button" class="insp-tab active" data-tab="tabScan">Quét &amp; AI</button>
+        <button type="button" class="insp-tab" data-tab="tabPost">Hậu kỳ</button>
+        <button type="button" class="insp-tab" data-tab="tabJoint">Chỉnh Khớp</button>
+      </div>
+
+      <div class="insp-body">
+        <div class="tab-pane active" id="tabScan">
+          <div class="sub-box">
+            <div class="sub-title">Cấu hình Quét GPU</div>
+            <div class="prop-row">
+              <span class="prop-label">Lõi AI</span>
+              <select id="selEngine" style="flex:1;max-width:190px;">
+                <option value="rtmw3d" selected>RTMW3D-X (GPU RTX)</option>
+                <option value="mediapipe">MediaPipe Live</option>
+              </select>
+            </div>
+            <div class="prop-row">
+              <span class="prop-label">Mẫu / giây</span>
+              <select id="selScanFps" style="width:168px;" title="Số tư thế lấy trong mỗi giây video. Không phải tốc độ phát.">
+                <option value="12">12 · anime giữ hình</option>
+                <option value="24" selected>24 · anime mượt</option>
+                <option value="30">30 · video thường</option>
+                <option value="15">15 · quét nhanh</option>
+                <option value="10">10 · rất thưa</option>
+              </select>
+            </div>
+            <p id="scanFpsHint" class="field-hint">1 giây video = 24 mẫu trên thước, không phải 1 khung. Anime mượt là phát 24 khung/giây. Key vàng chỉ là chỗ bạn sửa.</p>
+            <div class="prop-row">
+              <span class="prop-label">Số người</span>
+              <select id="selMaxActors" style="width:120px;">
+                <option value="1">1 người</option>
+                <option value="2" selected>2 người</option>
+                <option value="3">3 người</option>
+                <option value="4">4 người</option>
+              </select>
+            </div>
+            <div class="prop-row">
+              <span class="prop-label">Đoạn (s)</span>
+              <div style="display:flex;align-items:center;gap:4px;">
+                <input type="number" id="trimStart" min="0" step="0.5" value="0" style="width:50px;" />
+                <span>–</span>
+                <input type="number" id="trimEnd" min="0" step="0.5" value="0" style="width:50px;" />
+                <button id="btnMarkStart" type="button" style="padding:3px 6px;">Đầu</button>
+                <button id="btnMarkEnd" type="button" style="padding:3px 6px;">Cuối</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="sub-box">
+            <div class="sub-title">Tùy chọn Xử lý</div>
+            <div class="grid-2">
+              <label class="toggle" title="Học chiều sâu từ từng clip ngắn"><input type="checkbox" id="chkDepth" checked /> Học chiều sâu</label>
+              <label class="toggle" title="Tự nhớ cách sửa lỗi sau mỗi lần quét"><input type="checkbox" id="chkRsi" checked /> Tự nhớ sửa</label>
+              <label class="toggle"><input type="checkbox" id="chkAutoCam" checked /> Bắt Camera</label>
+              <label class="toggle"><input type="checkbox" id="chkAutoMood" checked /> Ánh sáng phim</label>
+              <label class="toggle"><input type="checkbox" id="chkSnappy" /> Nhịp Chibi</label>
+              <label class="toggle"><input type="checkbox" id="chkShorts" /> Khung 9:16</label>
+            </div>
+            <div class="prop-row" style="margin-top:4px;">
+              <span class="prop-label">Độ mượt</span>
+              <input type="range" id="smoothRange" min="0" max="0.75" step="0.05" value="0.20" style="flex:1;" />
+              <span id="smoothVal" style="font-family:'JetBrains Mono',monospace;width:32px;text-align:right;">0.20</span>
+            </div>
+          </div>
+
+          <div id="rsiStrip"></div>
+        </div>
+
+        <div class="tab-pane" id="tabPost">
+          <div class="sub-box">
+            <div class="sub-title">Đối tượng &amp; Khoảng sửa</div>
+            <div class="prop-row">
+              <span class="prop-label">Nhân vật</span>
+              <select id="ppActorSel" style="width:130px;">
+                <option value="0">A1 (Người 1)</option>
+                <option value="1">A2 (Người 2)</option>
+                <option value="2">A3 (Người 3)</option>
+                <option value="3">A4 (Người 4)</option>
+              </select>
+            </div>
+            <div class="prop-row">
+              <span class="prop-label">Khoảng (s)</span>
+              <div style="display:flex;align-items:center;gap:4px;">
+                <input type="number" id="ppStartT" min="0" step="0.1" value="0" style="width:52px;" />
+                <span>–</span>
+                <input type="number" id="ppEndT" min="0" step="0.1" value="0" style="width:52px;" />
+                <button id="btnPpUseNow" type="button" style="padding:3px 6px;">Lấy Frame</button>
+              </div>
+            </div>
+            <div id="ppCurInfo" style="font-family:'JetBrains Mono',monospace;font-size:10.5px;color:var(--text-muted);">Chưa quét frame.</div>
+          </div>
+
+          <div class="sub-box">
+            <div class="sub-title">Sửa Hướng Tay &amp; Tư Thế</div>
+            <div class="grid-2">
+              <button id="btnPpLeftFront" type="button" disabled>Tay Trái +Z</button>
+              <button id="btnPpLeftBack" type="button" disabled>Tay Trái -Z</button>
+              <button id="btnPpRightFront" type="button" disabled>Tay Phải +Z</button>
+              <button id="btnPpRightBack" type="button" disabled>Tay Phải -Z</button>
+            </div>
+            <div class="grid-2">
+              <button id="btnPpSmoothRange" type="button" disabled>Xóa Gai</button>
+              <button id="btnPpDropArms" type="button" disabled>Hạ Tay</button>
+              <button id="btnPpStraightLegs" type="button" disabled>Đứng Thẳng</button>
+              <button id="btnPpUndo" type="button" disabled>Hoàn Tác</button>
+            </div>
+          </div>
+
+          <div class="sub-box">
+            <div class="sub-title">AI Review &amp; Bản Sửa</div>
+            <input type="text" id="ppPkgName" placeholder="Tên gói (vd: dance2)" style="width:100%;" />
+            <div class="grid-2">
+              <button id="btnAuditFrames" type="button" disabled>Quét Lỗi</button>
+              <button id="btnExportPostPkg" type="button" class="ochre" disabled>Gửi Gói AI</button>
+            </div>
+            <div class="prop-row">
+              <select id="ppFixSelect" style="flex:1;min-width:0;">
+                <option value="">(Chưa có bản sửa)</option>
+              </select>
+              <button id="btnApplyAiFixes" type="button" class="primary" disabled>Nạp Sửa AI</button>
+            </div>
+            <div id="ppFlagList">Bấm "Quét Lỗi" để kiểm tra tay/chân.</div>
+          </div>
+        </div>
+
+        <div class="tab-pane" id="tabJoint">
+          <div class="sub-box">
+            <div class="sub-title">Chỉnh Khớp Trực Tiếp</div>
+            <label class="toggle" style="padding:4px 6px;background:var(--accent-bg);border:1px solid var(--accent);border-radius:var(--radius);">
+              <input type="checkbox" id="chkGizmo3d" disabled />
+              Bật Gizmo 3D (Kéo trên khung)
+            </label>
+            <div class="prop-row">
+              <span class="prop-label">Khớp</span>
+              <select id="kfJointSel" style="flex:1;max-width:190px;" disabled>
+                <option value="leftUpperArm">Vai Trái (leftUpperArm)</option>
+                <option value="leftLowerArm">Khuỷu Trái (leftLowerArm)</option>
+                <option value="rightUpperArm">Vai Phải (rightUpperArm)</option>
+                <option value="rightLowerArm">Khuỷu Phải (rightLowerArm)</option>
+                <option value="upperTorso">Thân Trên (upperTorso)</option>
+                <option value="lowerTorso">Hông Xoay (lowerTorso)</option>
+                <option value="head">Đầu (head)</option>
+                <option value="leftUpperLeg">Đùi Trái (leftUpperLeg)</option>
+                <option value="leftLowerLeg">Gối Trái (leftLowerLeg)</option>
+                <option value="rightUpperLeg">Đùi Phải (rightUpperLeg)</option>
+                <option value="rightLowerLeg">Gối Phải (rightLowerLeg)</option>
+                <option value="rootPos">Vị Trí Hông (rootPos)</option>
+              </select>
+            </div>
+
+            <div class="axis-row">
+              <span>X</span>
+              <input type="range" id="kfSlideX" min="-180" max="180" step="1" value="0" disabled />
+              <span class="axis-val" id="kfValX">0°</span>
+            </div>
+            <div class="axis-row">
+              <span>Y</span>
+              <input type="range" id="kfSlideY" min="-180" max="180" step="1" value="0" disabled />
+              <span class="axis-val" id="kfValY">0°</span>
+            </div>
+            <div class="axis-row">
+              <span>Z</span>
+              <input type="range" id="kfSlideZ" min="-180" max="180" step="1" value="0" disabled />
+              <span class="axis-val" id="kfValZ">0°</span>
+            </div>
+          </div>
+
+          <div class="sub-box">
+            <div class="sub-title">Thao tác Keyframe</div>
+            <div class="grid-2">
+              <button id="btnKfBlendRange" type="button" class="primary" disabled>Nối Mượt</button>
+              <button id="btnKfResetJoint" type="button" disabled>Reset 0°</button>
+              <button id="btnKfCopyPose" type="button" disabled>Chép Pose</button>
+              <button id="btnKfPastePose" type="button" disabled>Dán Pose</button>
+            </div>
+            <button id="btnKfNaturalAll" type="button" class="ochre" style="width:100%;" disabled>Lọc Tự Nhiên Toàn Bài</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"
+      }
+    }
+  </script>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

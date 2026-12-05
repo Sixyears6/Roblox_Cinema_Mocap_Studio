@@ -1,0 +1,5 @@
+workspace_data/
+assets/_archive/
+__pycache__/
+*.pyc
+.peto/
