@@ -62,6 +62,7 @@ const el = {
   btnSelectVideo: document.getElementById('btnSelectVideo'),
 
   selEngine: document.getElementById('selEngine'),
+  selVideoStyle: document.getElementById('selVideoStyle'),
 
   selScanFps: document.getElementById('selScanFps'),
 
@@ -3370,6 +3371,19 @@ function attachRealAssetToAllActors(sourceObj, flipFront = false) {
 
 
 
+const VIDEO_STYLE_LABELS = { REAL_LIFE: 'Người thật', ANIME_2D: 'Anime 2D', CG_3D: '3D CG' };
+
+// Nhớ kiểu video người dùng chọn cho lần mở sau.
+if (el.selVideoStyle) {
+  try {
+    const saved = localStorage.getItem('mocap_video_style');
+    if (saved && [...el.selVideoStyle.options].some((o) => o.value === saved)) el.selVideoStyle.value = saved;
+  } catch {}
+  el.selVideoStyle.addEventListener('change', () => {
+    try { localStorage.setItem('mocap_video_style', el.selVideoStyle.value); } catch {}
+  });
+}
+
 // Gửi nguyên file video lên server (không base64): nhẹ RAM hơn nhiều với video dài.
 async function startAnalyzeJob(file, opts) {
   const qs = new URLSearchParams({ filename: file.name });
@@ -3708,6 +3722,8 @@ async function runRtmw3dServerScan() {
 
       use_depth: el.chkDepth ? el.chkDepth.checked : true,
 
+      video_style: el.selVideoStyle?.value || 'auto',
+
     });
 
     if (!startOut.ok || !startOut.job_id) {
@@ -3810,6 +3826,8 @@ async function runRtmw3dServerScan() {
 
         `Z-Scale: <strong>${r.best_z_scale}</strong> · ` +
 
+        `Kiểu video: <strong>${VIDEO_STYLE_LABELS[r.profile_tags?.style] || r.profile_tags?.style || '?'}</strong>` +
+        `${r.profile_tags?.style_source === 'user' ? ' (bạn chọn)' : ' (tự nhận)'} · ` +
         `Trí nhớ RSI: <strong>${r.total_learned_runs} lần học</strong>`;
 
       el.aiStatusText.textContent = `Sẵn Sàng · ${data.device || 'GPU'} · RSI (${r.total_learned_runs} lần học)`;
@@ -7760,6 +7778,8 @@ async function runSingleLearnClip(file) {
     use_rsi: true,
 
     use_depth: true,
+
+    video_style: el.selVideoStyle?.value || 'auto',
 
   });
 

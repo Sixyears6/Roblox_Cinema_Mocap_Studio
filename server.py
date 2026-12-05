@@ -45,7 +45,7 @@ from depth_curriculum import absorb_depth_clip, depth_cfg_for_scan
 
 from depth_fusion import DepthAnythingV2Engine
 
-from rsi_engine import classify_video_profile, learn_from_user_fix, load_rsi_memory, run_rsi_refinement, save_rsi_memory
+from rsi_engine import VIDEO_STYLES, classify_video_profile, learn_from_user_fix, load_rsi_memory, run_rsi_refinement, save_rsi_memory
 
 
 
@@ -1049,6 +1049,8 @@ def analyze_media_bytes(
 
     progress_cb=None,
 
+    video_style: str | None = None,
+
 ):
 
     det_model, pose_model = get_rtmw3d_models()
@@ -1436,6 +1438,8 @@ def analyze_media_bytes(
 
             max_actors=max_actors,
 
+            style_override=video_style,
+
         )
 
         detected_indices = [idx_r for idx_r, r in enumerate(results) if len(r.get("worldLandmarks") or []) > 0]
@@ -1456,7 +1460,7 @@ def analyze_media_bytes(
 
             try:
 
-                _, tags = classify_video_profile(results, frames_bgr)
+                _, tags = classify_video_profile(results, frames_bgr, style_override=video_style)
 
             except Exception:
 
@@ -1946,6 +1950,11 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
 
                 use_depth = _as_flag(payload.get("use_depth", True))
 
+                # "auto" hoặc giá trị lạ -> để server tự đoán kiểu video.
+                video_style = str(payload.get("video_style") or "auto").strip().upper()
+
+                video_style = video_style if video_style in VIDEO_STYLES else None
+
 
 
                 job_id = uuid.uuid4().hex[:12]
@@ -2017,6 +2026,8 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
                             use_depth=use_depth,
 
                             progress_cb=_cb,
+
+                            video_style=video_style,
 
                         )
 

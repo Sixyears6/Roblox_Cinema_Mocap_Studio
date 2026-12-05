@@ -30,9 +30,12 @@ def _pearson(pairs: list) -> float:
 
 
 class DepthAnythingV2Engine:
-    def __init__(self, model_path: Path, use_dml: bool = True, device_id: int = 1, input_size: int = 252):
+    def __init__(self, model_path: Path, use_dml: bool = True, device_id: int = 1, input_size: int = 252, crop_depth: bool = True):
         self.model_path = Path(model_path)
         self.input_size = input_size
+        # Chạy thêm độ sâu trên vùng cắt quanh từng người: cả khung bị bóp còn 252px thì
+        # cánh tay chỉ còn vài pixel, quyết định tay trước/sau thân dễ nhiễu.
+        self.crop_depth = crop_depth
         self.lock = threading.Lock()
         self.session = None
         self.input_name = "pixel_values"
@@ -80,6 +83,73 @@ class DepthAnythingV2Engine:
         if patch.size == 0:
             return 0.0
         return float(np.median(patch))
+
+    @staticmethod
+    def _person_box(l2d, w: int, h: int, pad: float = 0.18, min_vis: float = 0.30):
+        """(vùng cắt vuông có lề, khung sát quanh các khớp) theo pixel, hoặc None nếu ít khớp / người gần chiếm cả khung."""
+        pts = [(p["x"] * w, p["y"] * h) for p in l2d if p.get("visibility", 0.0) >= min_vis]
+        if len(pts) < 4:
+            return None
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        tight = (min(xs), min(ys), max(xs), max(ys))
+        side = max(max(xs) - min(xs), max(ys) - min(ys)) * (1.0 + 2.0 * pad)
+        side = max(side, 64.0)
+        cx = 0.5 * (min(xs) + max(xs))
+        cy = 0.5 * (min(ys) + max(ys))
+        x0 = int(max(0, round(cx - side / 2)))
+        y0 = int(max(0, round(cy - side / 2)))
+        x1 = int(min(w, round(cx + side / 2)))
+        y1 = int(min(h, round(cy + side / 2)))
+        if x1 - x0 < 32 or y1 - y0 < 32:
+            return None
+        if (x1 - x0) * (y1 - y0) > 0.70 * w * h:
+            return None  # gần bằng cả khung: bản đồ toàn khung đã đủ chi tiết
+        return (x0, y0, x1, y1), tight
+
+    def _aligned_crop_depth(self, bgr: np.ndarray, full_dmap: np.ndarray, boxes):
+        """Độ sâu trên vùng cắt, quy về cùng thang đo với bản đồ toàn khung.
+
+        Depth-Anything cho độ sâu tương đối: mỗi ảnh một thang khác nhau. Phép so tay/chân với thân chỉ dùng
+        hiệu số, nên chỉ cần đúng hệ số tỉ lệ: lấy tỉ số độ trải (IQR) của hai bản đồ trên khung sát quanh người.
+        Không khớp trên cả vùng cắt vì mép vùng cắt hay dính vật thể khác làm lệch phép khớp.
+        Trả về (map, (x0, y0, x1, y1) chuẩn hóa 0..1, hệ số tỉ lệ) hoặc None nếu không đo được.
+        """
+        h, w = bgr.shape[:2]
+        (x0, y0, x1, y1), (tx0, ty0, tx1, ty1) = boxes
+        cd = self.infer_depth_map(bgr[y0:y1, x0:x1])
+        if cd is None:
+            return None
+
+        def region(m, rx0, ry0, rx1, ry1):
+            mh, mw = m.shape[:2]
+            ax0 = int(np.clip(np.floor(rx0 * mw), 0, mw - 1))
+            ay0 = int(np.clip(np.floor(ry0 * mh), 0, mh - 1))
+            ax1 = int(np.clip(np.ceil(rx1 * mw), ax0 + 1, mw))
+            ay1 = int(np.clip(np.ceil(ry1 * mh), ay0 + 1, mh))
+            return m[ay0:ay1, ax0:ax1]
+
+        cw, ch = float(x1 - x0), float(y1 - y0)
+        crop_t = region(cd, (tx0 - x0) / cw, (ty0 - y0) / ch, (tx1 - x0) / cw, (ty1 - y0) / ch)
+        full_t = region(full_dmap, tx0 / w, ty0 / h, tx1 / w, ty1 / h)
+        if crop_t.size < 16 or full_t.size < 4:
+            return None
+        iqr_c = float(np.percentile(crop_t, 75) - np.percentile(crop_t, 25))
+        iqr_f = float(np.percentile(full_t, 75) - np.percentile(full_t, 25))
+        if iqr_c < 1e-6 or iqr_f < 1e-6:
+            return None  # người và nền gần như cùng độ sâu: không đo được tỉ lệ
+        a = float(np.clip(iqr_f / iqr_c, 0.02, 50.0))
+        b = float(np.median(full_t)) - a * float(np.median(crop_t))
+        norm_box = (x0 / w, y0 / h, x1 / w, y1 / h)
+        return (a * cd + b).astype(np.float32), norm_box, a
+
+    def _sample_view(self, full_dmap: np.ndarray, crop, nx: float, ny: float, radius: int) -> float:
+        """Lấy độ sâu tại (nx, ny) của khung: ưu tiên bản đồ vùng cắt chi tiết hơn nếu điểm nằm trong đó."""
+        if crop is not None:
+            cmap, (bx0, by0, bx1, by1), _ = crop
+            if bx0 <= nx <= bx1 and by0 <= ny <= by1:
+                return self._sample_fg_depth(cmap, (nx - bx0) / max(1e-6, bx1 - bx0), (ny - by0) / max(1e-6, by1 - by0), radius)
+        return self._sample_fg_depth(full_dmap, nx, ny, radius)
 
     def fuse_sequence_depth(self, frames: list, frames_bgr: list, max_actors: int = 4, learned_depth_cfg: dict = None) -> list:
         if not frames:
@@ -130,6 +200,10 @@ class DepthAnythingV2Engine:
             actor_len_maps.append(t_map)
 
         cached_dmap = None
+        cached_crops = {}
+        crop_used = 0
+        crop_fallback = 0
+        crop_scales = []
         smooth_actor_z = {}
         prev_signs = {}
         cfg = learned_depth_cfg or {}
@@ -153,9 +227,12 @@ class DepthAnythingV2Engine:
             if not wlms:
                 continue
 
+            refreshed = False
             if self.ready and idx < len(frames_bgr):
                 if cached_dmap is None or fr.get("cut") or (idx % 2 == 0):
                     cached_dmap = self.infer_depth_map(frames_bgr[idx])
+                    cached_crops = {}
+                    refreshed = True
             dmap = cached_dmap
 
             d_mid = 0.0
@@ -182,6 +259,27 @@ class DepthAnythingV2Engine:
                     tx = float(np.mean([l2d[i]["x"] for i in torso_pts]))
                     ty = float(np.mean([l2d[i]["y"] for i in torso_pts]))
                     d_torso = self._sample_fg_depth(dmap, tx, ty, radius=4)
+
+                # Bản đồ chi tiết quanh người này (tính lại cùng nhịp với bản đồ toàn khung).
+                crop = None
+                if self.crop_depth and dmap is not None and idx < len(frames_bgr):
+                    if refreshed or a_slot not in cached_crops:
+                        fh_px, fw_px = frames_bgr[idx].shape[:2]
+                        boxes = self._person_box(l2d, fw_px, fh_px)
+                        made = self._aligned_crop_depth(frames_bgr[idx], dmap, boxes) if boxes else None
+                        cached_crops[a_slot] = made
+                        if made is not None:
+                            crop_scales.append(made[2])
+                        elif boxes is not None:
+                            crop_fallback += 1
+                    crop = cached_crops.get(a_slot)
+                    if crop is not None:
+                        crop_used += 1
+
+                # Vị trí cả người trong cảnh dùng bản đồ toàn khung; so tay/chân với thân dùng bản đồ chi tiết.
+                d_torso_c = d_torso
+                if crop is not None and d_torso is not None:
+                    d_torso_c = self._sample_view(dmap, crop, tx, ty, radius=4)
 
                 target_shift_z = 0.0
                 if dmap is not None and d_torso is not None:
@@ -220,8 +318,8 @@ class DepthAnythingV2Engine:
                         if fr.get("cut"):
                             sign_u = -1.0 if dz_u_raw <= 0.02 else 1.0
                         if dmap is not None and d_torso is not None:
-                            d_m = self._sample_fg_depth(dmap, l2d[m_i]["x"], l2d[m_i]["y"], radius=3)
-                            delta_d = (d_m - d_torso) / d_spread
+                            d_m = self._sample_view(dmap, crop, l2d[m_i]["x"], l2d[m_i]["y"], radius=3)
+                            delta_d = (d_m - d_torso_c) / d_spread
                             if delta_d > sign_flip_hi:
                                 sign_u = -1.0
                             elif delta_d < sign_flip_lo:
@@ -265,8 +363,8 @@ class DepthAnythingV2Engine:
                             if fr.get("cut"):
                                 sign_l = -1.0 if dz_l_raw <= 0.08 else 1.0
                             if dmap is not None and d_torso is not None:
-                                d_t = self._sample_fg_depth(dmap, l2d[t_i]["x"], l2d[t_i]["y"], radius=3)
-                                delta_dt = (d_t - d_torso) / d_spread
+                                d_t = self._sample_view(dmap, crop, l2d[t_i]["x"], l2d[t_i]["y"], radius=3)
+                                delta_dt = (d_t - d_torso_c) / d_spread
                                 if delta_dt > sign_flip_hi or dz_u < -0.05:
                                     sign_l = -1.0
                                 elif delta_dt < sign_flip_lo and dz_u > 0.05:
@@ -357,6 +455,9 @@ class DepthAnythingV2Engine:
             "sign_holds": sign_holds,
             "sign_flips": sign_flips,
             "bone_cv": None if bone_cv is None else round(bone_cv, 4),
+            "crop_samples": crop_used,
+            "crop_fallbacks": crop_fallback,
+            "crop_scale": round(float(np.median(crop_scales)), 4) if crop_scales else None,
         }
 
         return frames
