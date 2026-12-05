@@ -12,13 +12,17 @@ import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
 
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
-import {
+// MediaPipe (pose trên trình duyệt) tải lúc cần: mất mạng thì chỉ phần này lỗi,
+// còn studio (Three.js đã đóng gói sẵn trong vendor/) và quét GPU trên server vẫn chạy.
+let mediaPipeVisionPromise = null;
 
-  FilesetResolver,
-
-  PoseLandmarker,
-
-} from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm';
+function loadMediaPipeVision() {
+  if (!mediaPipeVisionPromise) {
+    mediaPipeVisionPromise = import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm')
+      .catch((err) => { mediaPipeVisionPromise = null; throw err; });
+  }
+  return mediaPipeVisionPromise;
+}
 
 
 
@@ -39,6 +43,7 @@ const el = {
   videoMetaBadge: document.getElementById('videoMetaBadge'),
 
   formatBadge: document.getElementById('formatBadge'),
+  gpuBadge: document.getElementById('gpuBadge'),
 
   refVideo: document.getElementById('refVideo'),
 
@@ -370,7 +375,9 @@ camera.position.set(1.35, 2.05, 4.35);
 
 
 
-const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+// Xin card mạnh. Trên Windows, Chrome/Edge thường bỏ qua yêu cầu này và dùng card Windows gán cho trình duyệt,
+// nên bên dưới còn kiểm tra card thật và cảnh báo nếu là card tích hợp.
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
 
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 
@@ -383,6 +390,45 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
 
 el.threeContainer.appendChild(renderer.domElement);
+
+function describeRenderGpu(gl) {
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const raw = String(gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || '');
+  // "ANGLE (Intel, Intel(R) UHD Graphics (0x00009BC4) Direct3D11 vs_5_0 ps_5_0, D3D11)" -> "Intel(R) UHD Graphics"
+  let name = raw;
+  const angle = raw.match(/^ANGLE \((.*)\)$/);
+  if (angle) {
+    const parts = angle[1].split(', ');
+    name = parts.length >= 2 ? parts[1] : parts[0];
+  }
+  name = name.replace(/\s*\(0x[0-9a-f]+\).*$/i, '').replace(/\s+(Direct3D|OpenGL|Vulkan|Metal).*$/i, '').trim() || 'không rõ';
+  const software = /swiftshader|llvmpipe|basic render|software/i.test(raw);
+  const intelIntegrated = /intel/i.test(raw) && !/\barc\b/i.test(raw);
+  const amdIntegrated = /radeon\(tm\) graphics|radeon graphics|vega \d+ graphics/i.test(raw);
+  return { raw, name, software, integrated: !software && (intelIntegrated || amdIntegrated) };
+}
+
+const RENDER_GPU = (() => {
+  try { return describeRenderGpu(renderer.getContext()); } catch { return null; }
+})();
+
+if (RENDER_GPU && el.gpuBadge) {
+  const fixHint = 'Vào Windows Settings → System → Display → Graphics, thêm Chrome/Edge, chọn High performance, rồi tắt hẳn và mở lại trình duyệt.';
+  el.gpuBadge.textContent = `GPU 3D: ${RENDER_GPU.name}`;
+  el.gpuBadge.title = `Card đang vẽ khung 3D: ${RENDER_GPU.raw}`;
+  if (RENDER_GPU.software) {
+    el.gpuBadge.textContent += ' · phần mềm';
+    el.gpuBadge.classList.add('warn');
+    el.gpuBadge.title += '\nTrình duyệt đang vẽ 3D bằng CPU (rất chậm). Bật "Use graphics acceleration" trong cài đặt trình duyệt.';
+  } else if (RENDER_GPU.integrated) {
+    el.gpuBadge.textContent += ' · tích hợp';
+    el.gpuBadge.classList.add('warn');
+    el.gpuBadge.title += `\nKhung 3D đang chạy card tích hợp nên chậm. ${fixHint}\n(Quét AI chạy trên server, không bị ảnh hưởng.)`;
+  } else {
+    el.gpuBadge.classList.add('active');
+  }
+  console.info('[GPU] Khung 3D dang ve bang:', RENDER_GPU.raw);
+}
 
 
 
@@ -945,6 +991,8 @@ async function initPoseAI(maxPoses = 4) {
     el.aiDot.classList.remove('ready', 'error');
 
     el.aiStatusText.textContent = `Đang khởi tạo Multi-Pose (${maxPoses} người · GPU RTX)...`;
+
+    const { FilesetResolver, PoseLandmarker } = await loadMediaPipeVision();
 
     if (!visionFileset) {
 
@@ -3321,6 +3369,18 @@ function attachRealAssetToAllActors(sourceObj, flipFront = false) {
 
 
 
+// Gửi nguyên file video lên server (không base64): nhẹ RAM hơn nhiều với video dài.
+async function startAnalyzeJob(file, opts) {
+  const qs = new URLSearchParams({ filename: file.name });
+  for (const [k, v] of Object.entries(opts)) qs.set(k, String(v));
+  const res = await fetch(`/api/analyze_start?${qs}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: file,
+  });
+  return res.json();
+}
+
 function fileToBase64(file) {
 
   return new Promise((resolve, reject) => {
@@ -3627,43 +3687,27 @@ async function runRtmw3dServerScan() {
 
   try {
 
-    const b64 = await fileToBase64(currentMediaFile);
-
     el.progressFill.style.width = '12%';
 
-    const startRes = await fetch('/api/analyze_start', {
+    const startOut = await startAnalyzeJob(currentMediaFile, {
 
-      method: 'POST',
+      max_actors: parseInt(el.selMaxActors.value, 10) || 4,
 
-      headers: { 'Content-Type': 'application/json' },
+      target_fps: targetFps,
 
-      body: JSON.stringify({
+      max_frames: 0,
 
-        filename: currentMediaFile.name,
+      start_sec: startSec,
 
-        data_b64: b64,
+      end_sec: endSec,
 
-        max_actors: parseInt(el.selMaxActors.value, 10) || 4,
+      fast_track: true,
 
-        target_fps: targetFps,
+      use_rsi: el.chkRsi ? el.chkRsi.checked : true,
 
-        max_frames: 0,
-
-        start_sec: startSec,
-
-        end_sec: endSec,
-
-        fast_track: true,
-
-        use_rsi: el.chkRsi ? el.chkRsi.checked : true,
-
-        use_depth: el.chkDepth ? el.chkDepth.checked : true,
-
-      }),
+      use_depth: el.chkDepth ? el.chkDepth.checked : true,
 
     });
-
-    const startOut = await startRes.json();
 
     if (!startOut.ok || !startOut.job_id) {
 
@@ -7695,51 +7739,25 @@ let batchLearnAborted = false;
 
 async function runSingleLearnClip(file) {
 
-  const b64 = await new Promise((resolve, reject) => {
+  const sJson = await startAnalyzeJob(file, {
 
-    const rd = new FileReader();
+    max_actors: parseInt(el.selMaxActors?.value || '2', 10) || 2,
 
-    rd.onload = () => resolve(rd.result);
+    target_fps: 15,
 
-    rd.onerror = reject;
+    max_frames: 150,
 
-    rd.readAsDataURL(file);
+    start_sec: 0,
 
-  });
+    end_sec: 0,
 
-  const startRes = await fetch('/api/analyze_start', {
+    fast_track: true,
 
-    method: 'POST',
+    use_rsi: true,
 
-    headers: { 'Content-Type': 'application/json' },
-
-    body: JSON.stringify({
-
-      filename: file.name,
-
-      data_b64: b64,
-
-      max_actors: parseInt(el.selMaxActors?.value || '2', 10) || 2,
-
-      target_fps: 15,
-
-      max_frames: 150,
-
-      start_sec: 0,
-
-      end_sec: 0,
-
-      fast_track: true,
-
-      use_rsi: true,
-
-      use_depth: true,
-
-    }),
+    use_depth: true,
 
   });
-
-  const sJson = await startRes.json();
 
   if (!sJson.ok) throw new Error(sJson.error || 'Analyze start failed');
 
@@ -7751,7 +7769,7 @@ async function runSingleLearnClip(file) {
 
     await new Promise((r) => setTimeout(r, 320));
 
-    const stRes = await fetch(`/api/analyze_status?job_id=${encodeURIComponent(jobId)}`);
+    const stRes = await fetch(`/api/analyze_status?job=${encodeURIComponent(jobId)}`);
 
     const st = await stRes.json();
 

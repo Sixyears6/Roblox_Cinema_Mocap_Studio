@@ -354,6 +354,7 @@
       color: var(--text-muted);
     }
     .badge.active { background: var(--accent-bg); color: #9EC5FE; }
+    .badge.warn { background: var(--warn-bg); color: var(--warn); cursor: help; }
 
     #blenderToolbar {
       position: absolute;
@@ -746,6 +747,7 @@
           <div class="vp-hud-row">
             <span class="vp-hud-title">Nhân vật 3D</span>
             <span class="badge active" id="formatBadge">16:9</span>
+            <span class="badge" id="gpuBadge">GPU 3D: ...</span>
           </div>
           <div class="vp-hud-row">
             <span>Thân: <strong id="mTorso">0°</strong></span>
@@ -995,8 +997,8 @@
   <script type="importmap">
     {
       "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"
+        "three": "./vendor/three/build/three.module.js",
+        "three/addons/": "./vendor/three/examples/jsm/"
       }
     }
   </script>

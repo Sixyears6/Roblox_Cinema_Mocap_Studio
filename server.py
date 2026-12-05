@@ -8,6 +8,8 @@ import os
 
 import re
 
+import shutil
+
 import subprocess
 
 import tempfile
@@ -79,7 +81,64 @@ RSI_MEMORY_FILE = AI_MEM_DIR / "rsi_memory.json"
 
 EXPORT_HELPER = BASE_DIR / "export_blend_to_glb.py"
 
-BLENDER_LAUNCHER = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WindowsApps" / "blender-launcher.exe"
+def find_blender() -> Path:
+
+    """Tìm Blender: biến BLENDER_PATH, bản Microsoft Store, PATH, rồi Program Files / Steam."""
+
+    store_launcher = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WindowsApps" / "blender-launcher.exe"
+
+    candidates = []
+
+    env_path = os.environ.get("BLENDER_PATH", "").strip().strip('"')
+
+    if env_path:
+
+        candidates.append(Path(env_path))
+
+    candidates.append(store_launcher)
+
+    on_path = shutil.which("blender")
+
+    if on_path:
+
+        candidates.append(Path(on_path))
+
+    for root_var in ("ProgramFiles", "ProgramFiles(x86)"):
+
+        root = os.environ.get(root_var)
+
+        if not root:
+
+            continue
+
+        # Blender Foundation\Blender 4.2, Blender 5.3 ... -> ưu tiên bản mới nhất.
+        installs = sorted(
+
+            (Path(root) / "Blender Foundation").glob("Blender*/blender.exe"),
+
+            key=lambda exe: [int(n) for n in re.findall(r"\d+", exe.parent.name)],
+
+            reverse=True,
+
+        )
+
+        candidates.extend(installs)
+
+        candidates.append(Path(root) / "Steam" / "steamapps" / "common" / "Blender" / "blender.exe")
+
+    for cand in candidates:
+
+        if cand.is_file():
+
+            return cand
+
+    return store_launcher
+
+
+
+
+
+BLENDER_LAUNCHER = find_blender()
 
 
 
@@ -125,41 +184,142 @@ JOBS_LOCK = threading.Lock()
 
 
 
-def pick_best_dml_device():
+def list_dxgi_adapters():
 
-    """Prefer discrete NVIDIA/AMD GPU over integrated Intel UHD."""
+    """Danh sách card theo đúng thứ tự DXGI EnumAdapters1.
+
+    DirectML (device_id) và OpenCV (CAP_PROP_HW_DEVICE) đánh số card theo thứ tự này. Thứ tự của
+    Win32_VideoController thì khác: Windows đưa card "High performance" của app lên đầu danh sách DXGI,
+    và card màn hình ảo (Parsec, Remote Desktop...) làm lệch số, nên không được dùng số từ WMI.
+    Trả về [(index, tên, VRAM riêng (byte), là card phần mềm)].
+    """
+
+    import ctypes
+
+    from ctypes import wintypes
+
+    class _GUID(ctypes.Structure):
+
+        _fields_ = [("d1", ctypes.c_uint32), ("d2", ctypes.c_uint16), ("d3", ctypes.c_uint16), ("d4", ctypes.c_ubyte * 8)]
+
+    class _AdapterDesc1(ctypes.Structure):
+
+        _fields_ = [
+
+            ("Description", ctypes.c_wchar * 128),
+
+            ("VendorId", ctypes.c_uint), ("DeviceId", ctypes.c_uint), ("SubSysId", ctypes.c_uint), ("Revision", ctypes.c_uint),
+
+            ("DedicatedVideoMemory", ctypes.c_size_t), ("DedicatedSystemMemory", ctypes.c_size_t), ("SharedSystemMemory", ctypes.c_size_t),
+
+            ("LuidLow", wintypes.DWORD), ("LuidHigh", wintypes.LONG),
+
+            ("Flags", ctypes.c_uint),
+
+        ]
+
+    def _vcall(obj, index, *argtypes):
+
+        vtbl = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+
+        return ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *argtypes)(vtbl[index])
+
+    iid_factory1 = _GUID(0x770AAE78, 0xF26F, 0x4DBA, (ctypes.c_ubyte * 8)(0xA8, 0x29, 0x25, 0x3C, 0x83, 0xD1, 0xB3, 0x87))
+
+    factory = ctypes.c_void_p()
+
+    hr = ctypes.windll.dxgi.CreateDXGIFactory1(ctypes.byref(iid_factory1), ctypes.byref(factory))
+
+    if hr != 0:
+
+        raise OSError(f"CreateDXGIFactory1 failed: 0x{hr & 0xFFFFFFFF:08X}")
+
+    adapters = []
 
     try:
 
-        out = subprocess.check_output(
+        idx = 0
 
-            ["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_VideoController).Name"],
+        while True:
 
-            text=True,
+            adapter = ctypes.c_void_p()
 
-            timeout=5,
+            # IDXGIFactory1::EnumAdapters1 (vtable 12); hết card thì trả DXGI_ERROR_NOT_FOUND.
+            if _vcall(factory, 12, ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p))(factory, idx, ctypes.byref(adapter)) != 0:
 
-        )
+                break
 
-        names = [l.strip() for l in out.splitlines() if l.strip()]
+            try:
 
-        for idx, name in enumerate(names):
+                desc = _AdapterDesc1()
 
-            u = name.upper()
+                # IDXGIAdapter1::GetDesc1 (vtable 10)
+                if _vcall(adapter, 10, ctypes.POINTER(_AdapterDesc1))(adapter, ctypes.byref(desc)) == 0:
 
-            if "NVIDIA" in u or "RTX" in u or "GTX" in u or "RADEON RX" in u:
+                    adapters.append((idx, desc.Description, int(desc.DedicatedVideoMemory), bool(desc.Flags & 2)))
 
-                return idx, name
+            finally:
 
-        if names:
+                _vcall(adapter, 2)(adapter)  # Release
 
-            return 0, names[0]
+            idx += 1
 
-    except Exception:
+    finally:
 
-        pass
+        _vcall(factory, 2)(factory)  # Release
 
-    return 0, "DirectML GPU"
+    return adapters
+
+
+
+_GPU_PICK = None
+
+_GPU_PICK_LOCK = threading.Lock()
+
+
+
+def pick_best_dml_device():
+
+    """Chọn card rời: card phần cứng có nhiều VRAM riêng nhất, đánh số theo DXGI như DirectML."""
+
+    global _GPU_PICK
+
+    with _GPU_PICK_LOCK:
+
+        if _GPU_PICK is not None:
+
+            return _GPU_PICK
+
+        try:
+
+            adapters = list_dxgi_adapters()
+
+        except Exception as exc:
+
+            print(f"[GPU] Khong doc duoc danh sach card DXGI: {exc}")
+
+            adapters = []
+
+        for idx, name, vram, is_sw in adapters:
+
+            print(f"[GPU] DXGI #{idx}: {name} | VRAM rieng {vram // (1024 * 1024)} MB{' | phan mem' if is_sw else ''}")
+
+        # Card tích hợp chỉ có ~128 MB VRAM riêng, card rời có hàng GB; card ảo / phần mềm thường là 0.
+        hardware = [a for a in adapters if not a[3]]
+
+        if hardware:
+
+            best = max(hardware, key=lambda a: a[2])
+
+            _GPU_PICK = (best[0], best[1])
+
+        else:
+
+            _GPU_PICK = (0, "DirectML GPU")
+
+        print(f"[GPU] Dung card DXGI #{_GPU_PICK[0]}: {_GPU_PICK[1]}")
+
+        return _GPU_PICK
 
 
 
@@ -418,6 +578,20 @@ def _preload_bg():
 
 
 
+
+
+
+
+
+def _as_flag(value) -> bool:
+
+    """Bool từ JSON (true/false) hoặc query string ("true"/"false")."""
+
+    if isinstance(value, str):
+
+        return value.strip().lower() in ("1", "true", "yes", "on")
+
+    return bool(value)
 
 
 
@@ -1369,11 +1543,8 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
 
     def end_headers(self):
 
-        self.send_header("Access-Control-Allow-Origin", "*")
-
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        # Không gửi Access-Control-Allow-Origin: trang studio cùng origin với server nên không cần CORS,
+        # và trang web lạ không được đọc hay gọi API cục bộ này.
 
         self.send_header("Cache-Control", "no-store")
 
@@ -1381,15 +1552,75 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
 
 
 
+    def _allowed_hosts(self):
+
+        port = self.server.server_address[1]
+
+        return {f"localhost:{port}", f"127.0.0.1:{port}"}
+
+
+
+    def _reject_foreign_request(self, is_post: bool) -> bool:
+
+        """Chặn request không đến từ chính trang studio. Trả True nếu đã gửi lỗi."""
+
+        allowed = self._allowed_hosts()
+
+        # Chặn DNS rebinding: tên miền lạ trỏ về 127.0.0.1 vẫn mang Host của nó.
+        host = (self.headers.get("Host") or "").strip().lower()
+
+        if host not in allowed:
+
+            self.send_error(403, "Host not allowed")
+
+            return True
+
+        # Trình duyệt luôn gửi Origin khi trang khác origin gọi tới (kể cả localhost cổng khác).
+        origin = self.headers.get("Origin")
+
+        if origin is not None and origin.strip().lower() not in {f"http://{h}" for h in allowed}:
+
+            self.send_error(403, "Origin not allowed")
+
+            return True
+
+        if is_post:
+
+            fetch_site = self.headers.get("Sec-Fetch-Site")
+
+            if fetch_site is not None and fetch_site not in ("same-origin", "none"):
+
+                self.send_error(403, "Cross-site request blocked")
+
+                return True
+
+            # Chỉ nhận JSON hoặc file nhị phân: hai kiểu này buộc trình duyệt gửi preflight (bị chặn ở trên),
+            # nên form HTML hay text/plain từ trang khác không lọt qua được.
+            ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+
+            if ctype not in ("application/json", "application/octet-stream"):
+
+                self.send_error(415, "Content-Type must be application/json or application/octet-stream")
+
+                return True
+
+        return False
+
+
+
     def do_OPTIONS(self):
 
-        self.send_response(204)
+        # Không trả lời preflight CORS: mọi request khác origin đều bị trình duyệt chặn.
 
-        self.end_headers()
+        self.send_error(403, "CORS not allowed")
 
 
 
     def do_GET(self):
+
+        if self._reject_foreign_request(is_post=False):
+
+            return
 
         parsed = urllib.parse.urlparse(self.path)
 
@@ -1658,27 +1889,46 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
 
         global LATEST_MOCAP
 
+        if self._reject_foreign_request(is_post=True):
+
+            return
+
         length = int(self.headers.get("Content-Length", "0"))
 
         raw = self.rfile.read(length)
 
 
 
-        if self.path == "/api/analyze_start":
+        post_url = urllib.parse.urlparse(self.path)
+
+        if post_url.path == "/api/analyze_start":
 
             try:
 
-                payload = json.loads(raw.decode("utf-8"))
+                ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
 
-                fname = payload.get("filename", "clip.mp4")
+                if ctype == "application/octet-stream":
 
-                b64 = payload.get("data_b64", "")
+                    # Body là nguyên file video, tham số nằm trên query string: không phình base64.
+                    payload = {k: v[-1] for k, v in urllib.parse.parse_qs(post_url.query).items()}
 
-                if "," in b64:
+                    raw_bytes = raw
 
-                    b64 = b64.split(",", 1)[1]
+                else:
 
-                raw_bytes = base64.b64decode(b64)
+                    payload = json.loads(raw.decode("utf-8"))
+
+                    b64 = payload.get("data_b64", "")
+
+                    if "," in b64:
+
+                        b64 = b64.split(",", 1)[1]
+
+                    raw_bytes = base64.b64decode(b64)
+
+                del raw
+
+                fname = payload.get("filename") or "clip.mp4"
 
                 max_actors = int(payload.get("max_actors", 4))
 
@@ -1690,11 +1940,11 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
 
                 end_sec = float(payload.get("end_sec", 0.0))
 
-                fast_track = bool(payload.get("fast_track", True))
+                fast_track = _as_flag(payload.get("fast_track", True))
 
-                use_rsi = bool(payload.get("use_rsi", True))
+                use_rsi = _as_flag(payload.get("use_rsi", True))
 
-                use_depth = bool(payload.get("use_depth", True))
+                use_depth = _as_flag(payload.get("use_depth", True))
 
 
 
@@ -2158,7 +2408,7 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
 
                 if not BLENDER_LAUNCHER.exists():
 
-                    self._send_json({"ok": False, "error": "Khong tim thay blender-launcher.exe"}, 404)
+                    self._send_json({"ok": False, "error": "Khong tim thay Blender. Cai Blender hoac dat bien moi truong BLENDER_PATH tro toi blender.exe roi chay lai studio."}, 404)
 
                     return
 
@@ -2250,6 +2500,8 @@ if __name__ == "__main__":
     threading.Thread(target=_preload_bg, daemon=True).start()
 
     server = ThreadingHTTPServer(("127.0.0.1", 8765), MocapBridgeHandler)
+
+    print(f"[Blender] {BLENDER_LAUNCHER if BLENDER_LAUNCHER.is_file() else 'khong tim thay (dat BLENDER_PATH neu can)'}")
 
     print("Roblox Cinema Mocap Studio v6.0 (RTX 3050 GPU DirectML · Fast Action) running at http://localhost:8765")
 
