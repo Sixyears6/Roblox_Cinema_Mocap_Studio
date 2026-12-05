@@ -60,9 +60,8 @@ RTM_DEVICE_LABEL = "CPU"
 JOBS = {}
 JOBS_LOCK = threading.Lock()
 
-
-def pick_best_dml_device():
-    """Prefer discrete NVIDIA/AMD GPU over integrated Intel UHD."""
+def pick_best_cuda_device():
+    """Prefer discrete NVIDIA GPU over integrated Intel UHD."""
     try:
         out = subprocess.check_output(
             ["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_VideoController).Name"],
@@ -78,21 +77,18 @@ def pick_best_dml_device():
             return 0, names[0]
     except Exception:
         pass
-    return 0, "DirectML GPU"
+    return 0, "CPU"
 
-
-def _make_ort_session(onnx_path: str, use_dml: bool, device_id: int, session_cls=None):
+def _make_ort_session(onnx_path: str, use_cuda: bool, device_id: int, session_cls=None):
     cls = session_cls or ort.InferenceSession
     so = ort.SessionOptions()
     so.log_severity_level = 3
-    if use_dml:
-        so.enable_mem_pattern = False
+    if use_cuda:
         so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-        providers = [("DmlExecutionProvider", {"device_id": device_id}), "CPUExecutionProvider"]
+        providers = [("CUDAExecutionProvider", {"device_id": device_id}), "CPUExecutionProvider"]
     else:
         providers = ["CPUExecutionProvider"]
     return cls(onnx_path, sess_options=so, providers=providers)
-
 
 def get_rtmw3d_models():
     global RTM_DET, RTM_POSE, DEPTH_ENGINE, RTM_STATUS, RTM_DEVICE_LABEL
@@ -111,35 +107,35 @@ def get_rtmw3d_models():
         pose_onnx = download_checkpoint(pose_url) if not os.path.exists(pose_url) else pose_url
 
         avail = ort.get_available_providers()
-        use_dml = "DmlExecutionProvider" in avail
+        use_cuda = "CUDAExecutionProvider" in avail
         dev_id = 0
         gpu_name = "CPU"
 
-        if use_dml:
-            dev_id, gpu_name = pick_best_dml_device()
+        if use_cuda:
+            dev_id, gpu_name = pick_best_cuda_device()
             # Monkey-patch rtmlib BaseTool provider lookup so it loads directly onto the RTX GPU once!
             from rtmlib.tools import base as rtm_base
 
-            rtm_base.RTMLIB_SETTINGS["onnxruntime"]["dml_best"] = (
-                "DmlExecutionProvider",
+            rtm_base.RTMLIB_SETTINGS["onnxruntime"]["cuda_best"] = (
+                "CUDAExecutionProvider",
                 {"device_id": dev_id},
             )
             orig_sess = ort.InferenceSession
 
-            def _dml_sess(path_or_bytes, *a, **kw):
+            def _cuda_sess(path_or_bytes, *a, **kw):
                 return _make_ort_session(path_or_bytes, True, dev_id, session_cls=orig_sess)
 
-            ort.InferenceSession = _dml_sess
+            ort.InferenceSession = _cuda_sess
             try:
-                det = YOLOX(det_onnx, model_input_size=(640, 640), score_thr=0.35, backend="onnxruntime", device="dml_best")
-                pose = RTMPose3d(pose_onnx, model_input_size=(288, 384), backend="onnxruntime", device="dml_best")
+                det = YOLOX(det_onnx, model_input_size=(640, 640), score_thr=0.35, backend="onnxruntime", device="cuda_best")
+                pose = RTMPose3d(pose_onnx, model_input_size=(288, 384), backend="onnxruntime", device="cuda_best")
             finally:
                 ort.InferenceSession = orig_sess
 
             # Warmup once on RTX GPU so first user request is instant!
             det.session.run(None, {det.session.get_inputs()[0].name: np.zeros((1, 3, 640, 640), dtype=np.float32)})
             pose.session.run(None, {pose.session.get_inputs()[0].name: np.zeros((1, 3, 384, 288), dtype=np.float32)})
-            RTM_DEVICE_LABEL = f"{gpu_name} (DirectML GPU)"
+            RTM_DEVICE_LABEL = f"{gpu_name} (CUDA GPU)"
         else:
             det = YOLOX(det_onnx, model_input_size=(640, 640), score_thr=0.35, backend="onnxruntime", device="cpu")
             pose = RTMPose3d(pose_onnx, model_input_size=(288, 384), backend="onnxruntime", device="cpu")
@@ -150,13 +146,12 @@ def get_rtmw3d_models():
         depth_onnx = BASE_DIR / "models" / "depth_anything_v2_small.onnx"
         if depth_onnx.exists() and DEPTH_ENGINE is None:
             try:
-                DEPTH_ENGINE = DepthAnythingV2Engine(depth_onnx, use_dml=use_dml, device_id=dev_id, input_size=252)
+                DEPTH_ENGINE = DepthAnythingV2Engine(depth_onnx, use_cuda=use_cuda, device_id=dev_id, input_size=252)
                 print(f"Depth-Anything-V2-Small 3D READY on {RTM_DEVICE_LABEL}!")
             except Exception as dexc:
                 print("Depth-Anything-V2 init warning:", dexc)
         RTM_STATUS = "ready"
         return RTM_DET, RTM_POSE
-
 
 def _preload_bg():
     try:
@@ -167,13 +162,10 @@ def _preload_bg():
         RTM_STATUS = f"error: {exc}"
         print("RTMW3D-X preload warning:", exc)
 
-
 threading.Thread(target=_preload_bg, daemon=True).start()
-
 
 def safe_name(name: str) -> str:
     return re.sub(r"[^a-zA-Z0-9._-]", "_", os.path.basename(name))
-
 
 def convert_blend_to_glb(blend_path: Path):
     glb_path = blend_path.with_suffix(".glb")
@@ -195,7 +187,6 @@ def convert_blend_to_glb(blend_path: Path):
     except Exception:
         pass
     return glb_path if glb_path.exists() else None
-
 
 # Map COCO-17 indices from RTMW3D-X -> MediaPipe-33 sparse landmark format
 # Includes eyes (1->2, 2->5) so anime characters with hair covering ears still track head turns!
@@ -219,7 +210,6 @@ COCO_TO_MP = {
     16: 28, # right_ankle
 }
 
-
 def filter_valid_bboxes(bboxes, w, h, max_actors=4):
     """Drop tiny corner channel watermarks/avatars and sort by prominent size."""
     if bboxes is None or len(bboxes) == 0:
@@ -240,7 +230,6 @@ def filter_valid_bboxes(bboxes, w, h, max_actors=4):
         scored.append((area_ratio, [x1, y1, x2, y2]))
     scored.sort(key=lambda x: x[0], reverse=True)
     return [b for _, b in scored[:max_actors]]
-
 
 def run_rtmw3d_on_bgr(det_model, pose_model, bgr_img, max_actors=4, cached_bboxes=None):
     h, w = bgr_img.shape[:2]
@@ -352,7 +341,6 @@ def run_rtmw3d_on_bgr(det_model, pose_model, bgr_img, max_actors=4, cached_bboxe
             ])
     return world_list, lm2d_list, next_boxes
 
-
 def encode_preview_jpeg(bgr_img, max_w=480):
     h, w = bgr_img.shape[:2]
     if w > max_w:
@@ -362,7 +350,6 @@ def encode_preview_jpeg(bgr_img, max_w=480):
     if not ok:
         return ""
     return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
-
 
 def analyze_media_bytes(
     filename: str,
@@ -595,7 +582,6 @@ def analyze_media_bytes(
         "depth_learn": depth_learn,
         "frames": results,
     }
-
 
 class MocapBridgeHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
