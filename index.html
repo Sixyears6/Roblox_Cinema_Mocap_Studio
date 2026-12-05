@@ -856,6 +856,15 @@
                     </select>
                   </div>
                   <div class="prop-row">
+                    <label class="prop-label" for="selVideoStyle">Kiểu video</label>
+                    <select id="selVideoStyle" style="flex:1;max-width:190px;" title="Tự động chỉ phân biệt người thật với anime 2D. Video nhân vật 3D (MMD, game, Roblox) hãy chọn 3D CG.">
+                      <option value="auto" selected>Tự động nhận</option>
+                      <option value="REAL_LIFE">Người thật</option>
+                      <option value="ANIME_2D">Anime 2D (vẽ tay)</option>
+                      <option value="CG_3D">3D CG (MMD, game, Roblox)</option>
+                    </select>
+                  </div>
+                  <div class="prop-row">
                     <span class="prop-label">Mẫu / giây</span>
                     <select id="selScanFps" style="flex:1;max-width:190px;" title="Số tư thế lấy trong mỗi giây video. Không cắt cụt video.">
                       <option value="6">6 · siêu nhanh (cảnh tĩnh)</option>

@@ -62,7 +62,8 @@ def clip_difficulty(profile_tags: dict | None) -> int:
     score = {"FULL_SOLO": 0, "MEDIUM_SHOT": 1, "CLOSEUP_FACE": 3, "GROUP_MULTI": 4}.get(shot, 2)
     score += {"SLOW_TALK": 0, "NORMAL_DANCE": 1, "FAST_ACTION": 3}.get(motion, 1)
     if style == "ANIME_2D":
-        score += 1
+        score += 1  # nét phẳng, không đổ bóng: depth map kém tin hơn
+    # CG_3D có đổ bóng như người thật nên không cộng thêm độ khó.
     return score
 
 

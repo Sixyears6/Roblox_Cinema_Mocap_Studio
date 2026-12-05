@@ -60,16 +60,22 @@ PROFILE_BOUNDS = {
 }
 
 
+# Kiểu video: người thật, anime vẽ tay 2D, nhân vật 3D render (MMD, game, Roblox...).
+VIDEO_STYLES = ("REAL_LIFE", "ANIME_2D", "CG_3D")
+
+
 def default_profile_for(style: str, shot: str, motion: str) -> dict:
+    # CG 3D có đổ bóng thật nên độ sâu đáng tin gần bằng người thật,
+    # nhưng tỉ lệ cơ thể thường cách điệu nên đặt giữa người thật và anime.
     cfg = {
-        "z_scale": 0.88 if style == "ANIME_2D" else 0.94,
+        "z_scale": {"ANIME_2D": 0.88, "CG_3D": 0.91}.get(style, 0.94),
         "actor_z_sep": 0.55 if shot == "GROUP_MULTI" else 0.35,
-        "arm_z_bias": 0.08 if style == "ANIME_2D" else 0.04,
+        "arm_z_bias": {"ANIME_2D": 0.08, "CG_3D": 0.06}.get(style, 0.04),
         "smooth_alpha": 0.16,
         "spike_thr_deg": 65.0,
         "lock_lower_body": False,
         "cam_focal_pref": 50.0,
-        "depth_gain": 0.78 if style == "ANIME_2D" else 0.88,
+        "depth_gain": {"ANIME_2D": 0.78, "CG_3D": 0.84}.get(style, 0.88),
         "arm_z_scale": 1.0,
         "leg_z_scale": 1.0,
         "depth_error_mae": 0.18,
@@ -92,7 +98,8 @@ def default_profile_for(style: str, shot: str, motion: str) -> dict:
     return cfg
 
 
-def classify_video_profile(frames: list, frames_bgr: list) -> tuple:
+def classify_video_profile(frames: list, frames_bgr: list, style_override: str | None = None) -> tuple:
+    """Trả về (profile_key, tags). style_override là kiểu video người dùng chọn; khi có thì bỏ qua đoán tự động."""
     actor_counts = []
     hip_vis = []
     hip_ys = []
@@ -159,7 +166,13 @@ def classify_video_profile(frames: list, frames_bgr: list) -> tuple:
         motion = "NORMAL_DANCE"
 
     style = "REAL_LIFE"
-    if frames_bgr:
+    style_source = "auto"
+    if style_override in VIDEO_STYLES:
+        style = style_override
+        style_source = "user"
+    elif frames_bgr:
+        # Đoán tự động bằng 4 tiêu chí màu/cạnh: chỉ phân biệt người thật với anime 2D,
+        # không nhận ra CG 3D. Khi đoán sai, người dùng chọn kiểu video trong bảng Quét.
         sample_step = max(1, len(frames_bgr) // 6)
         flat_ratios = []
         sat_means = []
@@ -188,7 +201,7 @@ def classify_video_profile(frames: list, frames_bgr: list) -> tuple:
             style = "ANIME_2D"
 
     key = f"{style}_{shot}_{motion}"
-    return key, {"style": style, "shot": shot, "motion": motion}
+    return key, {"style": style, "shot": shot, "motion": motion, "style_source": style_source}
 
 
 def score_motion_errors(frames: list, aspect: float = 16.0 / 9.0, cfg: dict = None) -> float:
@@ -924,6 +937,7 @@ def run_rsi_refinement(
     rescan_frame_fn=None,
     max_actors: int = 4,
     depth_stats: dict = None,
+    style_override: str | None = None,
 ):
     """
     Closed-Loop Recursive Self-Improvement (4 Passes):
@@ -935,7 +949,7 @@ def run_rsi_refinement(
     best_z = float(mem.get("best_z_scale", 0.55))
 
     current = _gate_truncated_landmarks(frames)
-    profile_key, profile_tags = classify_video_profile(current, frames_bgr)
+    profile_key, profile_tags = classify_video_profile(current, frames_bgr, style_override=style_override)
     motion_tag = profile_tags["motion"]
     passes = []
 
