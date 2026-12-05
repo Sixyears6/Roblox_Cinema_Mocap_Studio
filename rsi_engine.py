@@ -9,6 +9,8 @@ import numpy as np
 
 # MediaPipe-33 indices corresponding to our COCO-17 R15 skeleton
 BODY_IDXS = [0, 2, 5, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]
+FOOT_IDXS = [29, 30, 31, 32]
+_FOOT_SIDE = {"L": (29, 31, 27), "R": (30, 32, 28)}
 LIMB_EDGES = [
     (11, 13), (13, 15),  # Left arm
     (12, 14), (14, 16),  # Right arm
@@ -52,6 +54,9 @@ PROFILE_BOUNDS = {
     "smooth_alpha": (0.05, 0.45),
     "spike_thr_deg": (45.0, 95.0),
     "cam_focal_pref": (28.0, 85.0),
+    "depth_gain": (0.35, 1.85),
+    "arm_z_scale": (0.55, 1.45),
+    "leg_z_scale": (0.55, 1.45),
 }
 
 
@@ -64,6 +69,12 @@ def default_profile_for(style: str, shot: str, motion: str) -> dict:
         "spike_thr_deg": 65.0,
         "lock_lower_body": False,
         "cam_focal_pref": 50.0,
+        "depth_gain": 0.78 if style == "ANIME_2D" else 0.88,
+        "arm_z_scale": 1.0,
+        "leg_z_scale": 1.0,
+        "depth_error_mae": 0.18,
+        "depth_samples": 0,
+        "depth_confidence": 0.0,
         "samples_count": 0,
     }
     if shot == "CLOSEUP_FACE":
@@ -257,11 +268,15 @@ def _gate_truncated_landmarks(frames: list) -> list:
         wlms = fr.get("worldLandmarks") or []
         l2ds = fr.get("landmarks") or []
         for _, l2d in zip(wlms, l2ds):
-            for j in (11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28):
+            for j in (11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32):
+                if j >= len(l2d):
+                    continue
                 x, y = float(l2d[j].get("x", 0.5)), float(l2d[j].get("y", 0.5))
                 if y > 0.955 or y < 0.015 or x < 0.015 or x > 0.985:
                     l2d[j]["visibility"] = round(min(float(l2d[j].get("visibility", 0.0)), 0.15), 3)
-            for p0, p1, p2 in ((11, 13, 15), (12, 14, 16), (23, 25, 27), (24, 26, 28)):
+            for p0, p1, p2 in ((11, 13, 15), (12, 14, 16), (23, 25, 27), (24, 26, 28), (27, 29, 31), (28, 30, 32)):
+                if p2 >= len(l2d):
+                    continue
                 if l2d[p0].get("visibility", 0.0) < 0.34:
                     l2d[p1]["visibility"] = round(min(float(l2d[p1].get("visibility", 0.0)), 0.15), 3)
                     l2d[p2]["visibility"] = round(min(float(l2d[p2].get("visibility", 0.0)), 0.15), 3)
@@ -327,7 +342,9 @@ def _apply_bidirectional_one_euro(frames: list, motion_tag: str = "NORMAL_DANCE"
                     run.append(k)
                 else:
                     if len(run) >= 3:
-                        for j in BODY_IDXS:
+                        for j in (*BODY_IDXS, *FOOT_IDXS):
+                            if j >= len(out[run[0]]["worldLandmarks"][a_idx]):
+                                continue
                             vis_run = [float(out[idx]["landmarks"][a_idx][j].get("visibility", 0.0)) for idx in run]
                             valid_idxs = [idx for idx, v in zip(run, vis_run) if v >= 0.30]
                             if len(valid_idxs) < 3:
@@ -624,6 +641,279 @@ def _apply_2d_guided_alignment(frames: list, aspect: float = 16.0 / 9.0, blend: 
     return out
 
 
+def get_learned_depth_cfg(mem_path: Path, frames: list, frames_bgr: list) -> dict:
+    mem = load_rsi_memory(mem_path)
+    profile_key, tags = classify_video_profile(frames, frames_bgr)
+    prof = mem.get("profiles", {}).get(profile_key) or default_profile_for(tags["style"], tags["shot"], tags["motion"])
+    return {
+        "profile_key": profile_key,
+        "depth_gain": float(prof.get("depth_gain", 0.85)),
+        "arm_z_scale": float(prof.get("arm_z_scale", 1.0)),
+        "leg_z_scale": float(prof.get("leg_z_scale", 1.0)),
+    }
+
+
+def _lm_vis(lm, idx: int) -> float:
+    if not lm or idx >= len(lm):
+        return 0.0
+    try:
+        return float(lm[idx].get("visibility", 0.0))
+    except Exception:
+        return 0.0
+
+
+def _r15_xyz(lm, z_scale: float):
+    return (
+        float(lm.get("x", 0.0)),
+        -float(lm.get("y", 0.0)),
+        -float(lm.get("z", 0.0)) * float(z_scale),
+    )
+
+
+def _clamp(v: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, v))
+
+
+def _knee_bend_rad(wlm, hip_i: int, knee_i: int, ank_i: int):
+    if any(_lm_vis(wlm, i) < 0.34 for i in (hip_i, knee_i, ank_i)):
+        return None
+    hip = np.array(_r15_xyz(wlm[hip_i], 1.0))
+    knee = np.array(_r15_xyz(wlm[knee_i], 1.0))
+    ank = np.array(_r15_xyz(wlm[ank_i], 1.0))
+    v1, v2 = hip - knee, ank - knee
+    n1, n2 = float(np.linalg.norm(v1)), float(np.linalg.norm(v2))
+    if n1 < 1e-4 or n2 < 1e-4:
+        return None
+    cos = float(np.clip(np.dot(v1, v2) / (n1 * n2), -1.0, 1.0))
+    return max(0.0, math.pi - math.acos(cos))
+
+
+def _squat_drop(wlm) -> float:
+    bends = [b for b in (_knee_bend_rad(wlm, 23, 25, 27), _knee_bend_rad(wlm, 24, 26, 28)) if b is not None]
+    if not bends:
+        return 0.0
+    avg = float(sum(bends) / len(bends))
+    return -_clamp((1.0 - math.cos(avg * 0.68)) * 0.72, 0.0, 0.58)
+
+
+def _foot_sample(wlm, l2d, side: str, z_scale: float):
+    heel_i, toe_i, ank_i = _FOOT_SIDE[side]
+    cands = []
+    for kind, idx in (("heel", heel_i), ("toe", toe_i), ("ankle", ank_i)):
+        vis = min(_lm_vis(wlm, idx), _lm_vis(l2d, idx) if l2d else 1.0)
+        if vis >= 0.34:
+            cands.append((kind, _r15_xyz(wlm[idx], z_scale)))
+    if not cands:
+        return None
+    track = next((pt for kind, pt in cands if kind == "heel"), None)
+    if track is None:
+        track = next((pt for kind, pt in cands if kind == "ankle"), cands[0][1])
+    return track, min(pt[1] for _, pt in cands)
+
+
+def _approx_stage_root(l2d, wlm):
+    """Same stage root as app.js solveSingleActor, including the squat drop."""
+    if not l2d or _lm_vis(l2d, 23) < 0.36 or _lm_vis(l2d, 24) < 0.36:
+        return None
+    pts = [p for p in l2d if float(p.get("visibility", 0.0)) > 0.34]
+    if not pts:
+        return None
+    max_y = max(float(p["y"]) for p in pts)
+    min_y = min(float(p["y"]) for p in pts)
+    h_ratio = _clamp(max_y - min_y, 0.14, 1.0)
+    anchor_x = 0.5 * (float(l2d[23]["x"]) + float(l2d[24]["x"]))
+    anchor_y = 0.5 * (float(l2d[23]["y"]) + float(l2d[24]["y"]))
+    has_feet = _lm_vis(l2d, 27) >= 0.38 or _lm_vis(l2d, 28) >= 0.38
+    z_depth = _clamp((max_y - 0.85) * 2.8, -1.8, 0.8) if has_feet else _clamp((0.52 - h_ratio) * 3.8, -2.8, 0.9)
+    x_world = (anchor_x - 0.5) * (4.6 + max(0.0, -z_depth) * 0.65)
+    y_world = _clamp((0.60 - anchor_y) * 0.55 + _squat_drop(wlm), -0.58, 0.55)
+    return (x_world, y_world, z_depth)
+
+
+def _blank_foot_lock():
+    return {
+        "groundY": None,
+        "rootDelta": [0.0, 0.0, 0.0],
+        "contactL": False,
+        "contactR": False,
+        "blend": 0.0,
+    }
+
+
+def _smooth_feet(frames, s0: int, s1: int, a_idx: int, motion_tag: str):
+    if motion_tag == "SLOW_TALK":
+        min_cutoff, beta = 0.85, 0.35
+    elif motion_tag == "FAST_ACTION":
+        min_cutoff, beta = 1.95, 1.30
+    else:
+        min_cutoff, beta = 1.35, 0.75
+    idxs = [
+        i for i in range(s0, s1)
+        if len(frames[i].get("worldLandmarks") or []) > a_idx
+        and len(frames[i].get("landmarks") or []) > a_idx
+    ]
+    if len(idxs) < 3:
+        return
+    for j in FOOT_IDXS:
+        if j >= len(frames[idxs[0]]["worldLandmarks"][a_idx]):
+            continue
+        vis_v = [float(frames[i]["landmarks"][a_idx][j].get("visibility", 0.0)) for i in idxs]
+        valid = [i for i, v in zip(idxs, vis_v) if v >= 0.30]
+        if len(valid) < 3:
+            continue
+        times_v = [float(frames[i].get("t", i * 0.05)) for i in valid]
+        vis_ok = [float(frames[i]["landmarks"][a_idx][j].get("visibility", 0.0)) for i in valid]
+        for coord in ("x", "y", "z"):
+            raw_v = [float(frames[i]["worldLandmarks"][a_idx][j][coord]) for i in valid]
+            fwd = _one_euro_1d(raw_v, times_v, vis_ok, min_cutoff, beta)
+            bwd = _one_euro_1d(list(reversed(raw_v)), list(reversed(times_v)), list(reversed(vis_ok)), min_cutoff, beta)
+            bwd_rev = list(reversed(bwd))
+            for pos, i in enumerate(valid):
+                frames[i]["worldLandmarks"][a_idx][j][coord] = round(0.5 * (fwd[pos] + bwd_rev[pos]), 4)
+
+
+def apply_foot_lock(frames: list, z_scale: float = 0.92, motion_tag: str = "NORMAL_DANCE"):
+    """Pin planted feet in stage space and write the inverse hip correction as rootDelta.
+
+    rootDelta is already in the same units as app.js rootPos. The viewer only adds it.
+    Landmark pose is left intact so the leg can still roll over a planted foot.
+    """
+    z_scale = max(0.85, float(z_scale))
+    n = len(frames)
+    stats = {"contact_frames": 0, "mean_abs_delta": 0.0, "actors": 0}
+    if n == 0:
+        return frames, stats
+
+    segments = []
+    start_i = 0
+    for i in range(1, n):
+        if frames[i].get("cut"):
+            segments.append((start_i, i))
+            start_i = i
+    segments.append((start_i, n))
+    max_a = max((len(fr.get("worldLandmarks") or []) for fr in frames), default=0)
+    abs_sum = 0.0
+    abs_n = 0
+
+    enter_h, exit_h = 0.06, 0.12
+    enter_v, exit_v = 0.55, 1.15
+    hold_n = 2
+    release_sec = 0.16
+    lim = (0.40, 0.18, 0.40)
+
+    for a_idx in range(max_a):
+        stats["actors"] += 1
+        for s0, s1 in segments:
+            _smooth_feet(frames, s0, s1, a_idx, motion_tag)
+            heights = []
+            for i in range(s0, s1):
+                wlms = frames[i].get("worldLandmarks") or []
+                l2ds = frames[i].get("landmarks") or []
+                if a_idx >= len(wlms) or a_idx >= len(l2ds):
+                    continue
+                for side in ("L", "R"):
+                    sample = _foot_sample(wlms[a_idx], l2ds[a_idx], side, z_scale)
+                    if sample is not None:
+                        heights.append(sample[1])
+            ground_y = float(np.percentile(heights, 12)) if len(heights) >= 4 else None
+            state = {
+                side: {"on": False, "arm": 0, "exit_arm": 0, "lock": None, "prev": None, "prev_t": None, "spd": 0.0, "release": 0.0, "last": (0.0, 0.0, 0.0)}
+                for side in ("L", "R")
+            }
+            for i in range(s0, s1):
+                fr = frames[i]
+                locks = fr.setdefault("footLock", [])
+                while len(locks) <= a_idx:
+                    locks.append(_blank_foot_lock())
+                wlms = fr.get("worldLandmarks") or []
+                l2ds = fr.get("landmarks") or []
+                present = a_idx < len(wlms) and a_idx < len(l2ds)
+                root = _approx_stage_root(l2ds[a_idx], wlms[a_idx]) if present else None
+                t = float(fr.get("t", i * (1.0 / 12.0)))
+                planted = []
+                releasing = []
+                contacts = {"L": False, "R": False}
+                for side in ("L", "R"):
+                    st = state[side]
+                    sample = _foot_sample(wlms[a_idx], l2ds[a_idx], side, z_scale) if present and root is not None else None
+                    if sample is None or root is None or ground_y is None:
+                        if st["on"]:
+                            st["on"] = False
+                            st["release"] = 1.0
+                        st["arm"] = 0
+                        st["prev"] = None
+                        if st["release"] > 0.02:
+                            releasing.append(tuple(st["last"][k] * st["release"] for k in range(3)))
+                            st["release"] = max(0.0, st["release"] - 0.05)
+                        continue
+                    pt, height = sample
+                    stage = (root[0] + pt[0], root[1] + pt[1], root[2] + pt[2])
+                    speed = 0.0
+                    if st["prev"] is not None and st["prev_t"] is not None:
+                        dt = max(1e-3, abs(t - st["prev_t"]))
+                        speed = math.dist(stage, st["prev"]) / dt
+                    st["spd"] = speed if st["prev"] is None else (0.45 * st["spd"] + 0.55 * speed)
+                    if not st["on"]:
+                        st["exit_arm"] = 0
+                        if height <= ground_y + enter_h and st["spd"] <= enter_v:
+                            st["arm"] += 1
+                        else:
+                            st["arm"] = 0
+                        if st["arm"] >= hold_n:
+                            st["on"] = True
+                            st["lock"] = stage
+                            st["release"] = 0.0
+                    elif height > ground_y + exit_h or st["spd"] > exit_v:
+                        st["exit_arm"] += 1
+                        if st["exit_arm"] >= hold_n:
+                            st["on"] = False
+                            st["arm"] = 0
+                            st["release"] = 1.0
+                    else:
+                        st["exit_arm"] = 0
+                    if st["on"] and st["lock"] is not None:
+                        delta = tuple(st["lock"][k] - stage[k] for k in range(3))
+                        st["last"] = delta
+                        st["release"] = 0.0
+                        planted.append(delta)
+                        contacts[side] = True
+                    elif st["release"] > 0.02:
+                        dt = 0.05 if st["prev_t"] is None else max(1e-3, abs(t - st["prev_t"]))
+                        st["release"] = max(0.0, st["release"] - dt / release_sec)
+                        releasing.append(tuple(st["last"][k] * st["release"] for k in range(3)))
+                    st["prev"] = stage
+                    st["prev_t"] = t
+                chosen = planted if planted else releasing
+                if chosen:
+                    dx = sum(d[0] for d in chosen) / len(chosen)
+                    dy = sum(d[1] for d in chosen) / len(chosen)
+                    dz = sum(d[2] for d in chosen) / len(chosen)
+                else:
+                    dx = dy = dz = 0.0
+                delta = [
+                    round(_clamp(dx, -lim[0], lim[0]), 4),
+                    round(_clamp(dy, -lim[1], lim[1]), 4),
+                    round(_clamp(dz, -lim[2], lim[2]), 4),
+                ]
+                blend = 1.0 if planted else (max((st["release"] for st in state.values()), default=0.0) if releasing else 0.0)
+                locks[a_idx] = {
+                    "groundY": None if ground_y is None else round(ground_y, 4),
+                    "rootDelta": delta,
+                    "contactL": contacts["L"],
+                    "contactR": contacts["R"],
+                    "blend": round(float(blend), 3),
+                }
+                if contacts["L"] or contacts["R"]:
+                    stats["contact_frames"] += 1
+                mag = abs(delta[0]) + abs(delta[1]) + abs(delta[2])
+                if mag > 0:
+                    abs_sum += mag / 3.0
+                    abs_n += 1
+    stats["mean_abs_delta"] = round(abs_sum / abs_n, 4) if abs_n else 0.0
+    stats["contact_frames"] = int(stats["contact_frames"])
+    return frames, stats
+
+
 def run_rsi_refinement(
     frames: list,
     frames_bgr: list,
@@ -633,6 +923,7 @@ def run_rsi_refinement(
     diag_dir: Path,
     rescan_frame_fn=None,
     max_actors: int = 4,
+    depth_stats: dict = None,
 ):
     """
     Closed-Loop Recursive Self-Improvement (4 Passes):
@@ -795,6 +1086,7 @@ def run_rsi_refinement(
     current = apply_profile_config(current, active_cfg)
     won_z = float(active_cfg.get("z_scale", won_z)) if ab_status == "Dùng kinh nghiệm" else won_z
     rec_smooth = float(active_cfg.get("smooth_alpha", rec_smooth)) if ab_status == "Dùng kinh nghiệm" else rec_smooth
+    current, foot_lock_stats = apply_foot_lock(current, z_scale=won_z, motion_tag=motion_tag)
 
     mem["total_runs"] = int(mem.get("total_runs", 0)) + 1
     mem["total_scans"] = int(mem.get("total_scans", 0)) + 1
@@ -807,6 +1099,30 @@ def run_rsi_refinement(
     p_entry["z_scale"] = round(float(p_entry.get("z_scale", won_z)) * 0.85 + won_z * 0.15, 4)
     p_entry["smooth_alpha"] = round(float(p_entry.get("smooth_alpha", rec_smooth)) * 0.85 + rec_smooth * 0.15, 4)
     p_entry["samples_count"] = int(p_entry.get("samples_count", 0)) + 1
+
+    if depth_stats and int(depth_stats.get("samples", 0)) >= 4:
+        d_ema = 0.20
+        cur_dg = float(p_entry.get("depth_gain", default_cfg["depth_gain"]))
+        cur_az = float(p_entry.get("arm_z_scale", 1.0))
+        cur_lz = float(p_entry.get("leg_z_scale", 1.0))
+        cur_mae = float(p_entry.get("depth_error_mae", 0.18))
+        p_entry["depth_gain"] = round(float(np.clip(cur_dg * (1.0 - d_ema) + float(depth_stats["est_depth_gain"]) * d_ema, 0.35, 1.85)), 4)
+        p_entry["arm_z_scale"] = round(float(np.clip(cur_az * (1.0 - d_ema) + float(depth_stats["est_arm_z_scale"]) * d_ema, 0.55, 1.45)), 4)
+        p_entry["leg_z_scale"] = round(float(np.clip(cur_lz * (1.0 - d_ema) + float(depth_stats["est_leg_z_scale"]) * d_ema, 0.55, 1.45)), 4)
+        p_entry["depth_error_mae"] = round(cur_mae * 0.75 + float(depth_stats["depth_mae"]) * 0.25, 4)
+        p_entry["depth_samples"] = int(p_entry.get("depth_samples", 0)) + int(depth_stats["samples"])
+        err_factor = max(0.0, 1.0 - min(1.0, p_entry["depth_error_mae"] / 0.22))
+        sample_factor = min(1.0, p_entry["depth_samples"] / 120.0)
+        p_entry["depth_confidence"] = round(err_factor * sample_factor * 100.0, 1)
+
+    depth_learning_info = {
+        "depth_gain": float(p_entry.get("depth_gain", default_cfg["depth_gain"])),
+        "arm_z_scale": float(p_entry.get("arm_z_scale", 1.0)),
+        "leg_z_scale": float(p_entry.get("leg_z_scale", 1.0)),
+        "depth_error_mae": float(p_entry.get("depth_error_mae", 0.18)),
+        "depth_samples": int(p_entry.get("depth_samples", 0)),
+        "depth_confidence": float(p_entry.get("depth_confidence", 0.0)),
+    }
 
     hist = mem.get("history", [])
     hist.append({
@@ -845,6 +1161,8 @@ def run_rsi_refinement(
         "ab_default_err": ab_default_err,
         "ab_learned_err": ab_learned_err,
         "active_profile": active_cfg,
+        "depth_learning": depth_learning_info,
+        "foot_lock": foot_lock_stats,
         "passes": passes,
     }
 

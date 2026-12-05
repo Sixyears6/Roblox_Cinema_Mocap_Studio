@@ -683,7 +683,7 @@
       <div class="hdr-center">
         <button id="btnSelectVideo" type="button">Chọn Video</button>
         <button id="btnPlayPause" type="button" disabled>Phát / Dừng</button>
-        <button id="btnCapture" type="button" class="primary" disabled>Quét &amp; Ghi (GPU)</button>
+        <button id="btnCapture" type="button" class="primary" disabled>Quét & Ghi (GPU)</button>
       </div>
 
       <div class="hdr-right">
@@ -779,7 +779,7 @@
           <button id="btnKfLast" type="button" title="Đến giây cuối" disabled>Cuối</button>
           <button id="btnKfMarkKey" type="button" class="ochre" style="margin-left:6px;" disabled>Đánh dấu</button>
         </div>
-        <span id="kfTimeLabel">Chưa quét · 24 mẫu/giây</span>
+        <span id="kfTimeLabel">Chưa quét · 12 mẫu/giây</span>
       </div>
       <div class="tl-legend">
         <span><i class="lg-sample"></i>mẫu quét — 1 giây có nhiều mẫu</span>
@@ -793,7 +793,7 @@
 
     <aside class="dcc-inspector">
       <div class="insp-tabs">
-        <button type="button" class="insp-tab active" data-tab="tabScan">Quét &amp; AI</button>
+        <button type="button" class="insp-tab active" data-tab="tabScan">Quét & AI</button>
         <button type="button" class="insp-tab" data-tab="tabPost">Hậu kỳ</button>
         <button type="button" class="insp-tab" data-tab="tabJoint">Chỉnh Khớp</button>
       </div>
@@ -811,15 +811,17 @@
             </div>
             <div class="prop-row">
               <span class="prop-label">Mẫu / giây</span>
-              <select id="selScanFps" style="width:168px;" title="Số tư thế lấy trong mỗi giây video. Không phải tốc độ phát.">
-                <option value="12">12 · anime giữ hình</option>
-                <option value="24" selected>24 · anime mượt</option>
-                <option value="30">30 · video thường</option>
-                <option value="15">15 · quét nhanh</option>
-                <option value="10">10 · rất thưa</option>
+              <select id="selScanFps" style="width:168px;" title="Số tư thế lấy trong mỗi giây video. Không cắt cụt video.">
+                <option value="6">6 · siêu nhanh (cảnh tĩnh)</option>
+                <option value="8">8 · nhanh (đi lại / nói chuyện)</option>
+                <option value="10">10 · cân bằng</option>
+                <option value="12" selected>12 · chuẩn anime (khuyên dùng)</option>
+                <option value="15">15 · mượt hơn</option>
+                <option value="24">24 · hành động nhanh (nặng)</option>
+                <option value="30">30 · video gốc (rất nặng)</option>
               </select>
             </div>
-            <p id="scanFpsHint" class="field-hint">1 giây video = 24 mẫu trên thước, không phải 1 khung. Anime mượt là phát 24 khung/giây. Key vàng chỉ là chỗ bạn sửa.</p>
+            <p id="scanFpsHint" class="field-hint">12 mẫu/giây: quét hết video nhanh gấp đôi, web & Blender tự nội suy mượt ở 24fps.</p>
             <div class="prop-row">
               <span class="prop-label">Số người</span>
               <select id="selMaxActors" style="width:120px;">
@@ -858,12 +860,27 @@
             </div>
           </div>
 
+          <div class="sub-box">
+            <div class="sub-title">Học Chiều Sâu Hàng Loạt (Scene Splitter)</div>
+            <input type="file" id="batchLearnInput" accept="video/*" multiple hidden />
+            <div class="grid-2">
+              <button id="btnBatchLearn" type="button" class="primary">Chọn Nhiều Clip Học</button>
+              <button id="btnStopBatchLearn" type="button" disabled>Dừng Học</button>
+            </div>
+            <div class="progress-bar" style="width:100%;">
+              <div class="progress-fill" id="batchLearnBar"></div>
+            </div>
+            <div id="batchLearnStatus" style="font-family:'JetBrains Mono',monospace;font-size:10.5px;color:var(--text-muted);line-height:1.4;">
+              Cắt video bằng Scene Splitter rồi chọn nhiều clip ngắn để AI học tuần tự từng clip (không giật máy).
+            </div>
+          </div>
+
           <div id="rsiStrip"></div>
         </div>
 
         <div class="tab-pane" id="tabPost">
           <div class="sub-box">
-            <div class="sub-title">Đối tượng &amp; Khoảng sửa</div>
+            <div class="sub-title">Đối tượng & Khoảng sửa</div>
             <div class="prop-row">
               <span class="prop-label">Nhân vật</span>
               <select id="ppActorSel" style="width:130px;">
@@ -886,7 +903,7 @@
           </div>
 
           <div class="sub-box">
-            <div class="sub-title">Sửa Hướng Tay &amp; Tư Thế</div>
+            <div class="sub-title">Sửa Hướng Tay & Tư Thế</div>
             <div class="grid-2">
               <button id="btnPpLeftFront" type="button" disabled>Tay Trái +Z</button>
               <button id="btnPpLeftBack" type="button" disabled>Tay Trái -Z</button>
@@ -902,7 +919,7 @@
           </div>
 
           <div class="sub-box">
-            <div class="sub-title">AI Review &amp; Bản Sửa</div>
+            <div class="sub-title">AI Review & Bản Sửa</div>
             <input type="text" id="ppPkgName" placeholder="Tên gói (vd: dance2)" style="width:100%;" />
             <div class="grid-2">
               <button id="btnAuditFrames" type="button" disabled>Quét Lỗi</button>

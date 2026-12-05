@@ -1,426 +1,982 @@
 import base64
+
 import io
+
 import json
+
 import os
+
 import re
+
 import subprocess
+
 import tempfile
+
 import threading
+import queue
+
 import time
+
 import urllib.parse
+
 import uuid
+
 import zipfile
+
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
 from pathlib import Path
 
+
+
 import cv2
+
 import numpy as np
+
 import onnxruntime as ort
+
 from PIL import Image, ImageSequence
 
+
+
 from depth_curriculum import absorb_depth_clip, depth_cfg_for_scan
+
 from depth_fusion import DepthAnythingV2Engine
+
 from rsi_engine import classify_video_profile, learn_from_user_fix, load_rsi_memory, run_rsi_refinement, save_rsi_memory
+
+
 
 ort.set_default_logger_severity(3)
 
+
+
 BASE_DIR = Path(__file__).resolve().parent
+
 ASSETS_DIR = BASE_DIR / "assets"
+
 WORKSPACE_DIR = BASE_DIR / "workspace_data"
+
 AI_MEM_DIR = WORKSPACE_DIR / "01_ai_memory"
+
 SCAN_DIR = WORKSPACE_DIR / "02_latest_scan"
+
 SCAN_SNAP_DIR = SCAN_DIR / "snapshots"
+
 PP_ROOT_DIR = WORKSPACE_DIR / "03_postprocess"
+
 BLENDER_OUT_DIR = WORKSPACE_DIR / "04_exports_blender"
+
 for _d in (ASSETS_DIR, AI_MEM_DIR, SCAN_SNAP_DIR, PP_ROOT_DIR, BLENDER_OUT_DIR):
+
     _d.mkdir(parents=True, exist_ok=True)
+
 DATA_FILE = SCAN_DIR / "last_mocap.json"
+
 SCENE_SET_FILE = SCAN_DIR / "scene_set.json"
+
 RSI_MEMORY_FILE = AI_MEM_DIR / "rsi_memory.json"
+
 EXPORT_HELPER = BASE_DIR / "export_blend_to_glb.py"
+
 BLENDER_LAUNCHER = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WindowsApps" / "blender-launcher.exe"
 
+
+
 LATEST_MOCAP = None
+
 if DATA_FILE.exists():
+
     try:
+
         LATEST_MOCAP = json.loads(DATA_FILE.read_text(encoding="utf-8"))
+
     except Exception:
+
         LATEST_MOCAP = None
 
+
+
 # ============================================================
+
 # RTX 3050 GPU DIRECTML ACCELERATED RTMW3D-X ENGINE (v6.0)
+
 # ============================================================
+
 RTM_LOCK = threading.Lock()
+
 RTM_INFER_LOCK = threading.Lock()
+
 RTM_DET = None
+
 RTM_POSE = None
+
 DEPTH_ENGINE = None
+
 RTM_STATUS = "idle"
+
 RTM_DEVICE_LABEL = "CPU"
+
 JOBS = {}
+
 JOBS_LOCK = threading.Lock()
 
 
+
+
+
 def pick_best_dml_device():
+
     """Prefer discrete NVIDIA/AMD GPU over integrated Intel UHD."""
+
     try:
+
         out = subprocess.check_output(
+
             ["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_VideoController).Name"],
+
             text=True,
+
             timeout=5,
+
         )
+
         names = [l.strip() for l in out.splitlines() if l.strip()]
+
         for idx, name in enumerate(names):
+
             u = name.upper()
+
             if "NVIDIA" in u or "RTX" in u or "GTX" in u or "RADEON RX" in u:
+
                 return idx, name
+
         if names:
+
             return 0, names[0]
+
     except Exception:
+
         pass
+
     return 0, "DirectML GPU"
 
 
+
+
+
+LAST_DECODE_LABEL = "CPU"
+
+
+def open_hw_video(path: str):
+    """Grab frames on the discrete GPU via D3D11. Fall back to CPU ffmpeg."""
+    global LAST_DECODE_LABEL
+    dev_id, gpu_name = pick_best_dml_device()
+    attempts = [
+        (
+            f"D3D11 {gpu_name}",
+            cv2.CAP_MSMF,
+            [
+                cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_D3D11,
+                cv2.CAP_PROP_HW_DEVICE, int(dev_id),
+            ],
+        ),
+        (
+            "D3D11",
+            cv2.CAP_MSMF,
+            [cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_ANY],
+        ),
+    ]
+
+    def _open(api, params):
+        cap = cv2.VideoCapture(path, api, params) if params else cv2.VideoCapture(path, api)
+        if not cap.isOpened():
+            cap.release()
+            return None
+        ok, fr = cap.read()
+        if not ok or fr is None or getattr(fr, "size", 0) == 0:
+            cap.release()
+            return None
+        cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+        if int(cap.get(cv2.CAP_PROP_POS_FRAMES) or 0) > 1:
+            cap.release()
+            cap = cv2.VideoCapture(path, api, params) if params else cv2.VideoCapture(path, api)
+            if not cap.isOpened():
+                cap.release()
+                return None
+        return cap
+
+    for label, api, params in attempts:
+        cap = _open(api, params)
+        if cap is not None:
+            LAST_DECODE_LABEL = label
+            print(f"[Decode] GPU frame grab: {label}")
+            return cap, label
+
+    threads = max(2, (os.cpu_count() or 4) // 2)
+    os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = f"threads;{threads}"
+    cap = cv2.VideoCapture(path, cv2.CAP_FFMPEG)
+    if not cap.isOpened():
+        cap.release()
+        cap = cv2.VideoCapture(path)
+    LAST_DECODE_LABEL = "CPU"
+    print(f"[Decode] GPU grab unavailable, CPU ffmpeg threads={threads}")
+    return cap, "CPU"
+
 def _make_ort_session(onnx_path: str, use_dml: bool, device_id: int, session_cls=None):
+
     cls = session_cls or ort.InferenceSession
+
     so = ort.SessionOptions()
+
     so.log_severity_level = 3
+
     if use_dml:
+
         so.enable_mem_pattern = False
+
         so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+
         providers = [("DmlExecutionProvider", {"device_id": device_id}), "CPUExecutionProvider"]
+
     else:
+
         providers = ["CPUExecutionProvider"]
+
     return cls(onnx_path, sess_options=so, providers=providers)
 
 
+
+
+
 def get_rtmw3d_models():
+
     global RTM_DET, RTM_POSE, DEPTH_ENGINE, RTM_STATUS, RTM_DEVICE_LABEL
+
     with RTM_LOCK:
+
         if RTM_DET is not None and RTM_POSE is not None:
+
             return RTM_DET, RTM_POSE
 
+
+
         RTM_STATUS = "loading"
+
         from rtmlib.tools import YOLOX, RTMPose3d
+
         from rtmlib.tools.file import download_checkpoint
+
         from rtmlib.tools.solution.wholebody3d import Wholebody3d
 
+
+
         det_url = Wholebody3d.MODE["balanced"]["det"]
+
         pose_url = Wholebody3d.MODE["balanced"]["pose"]
+
         det_onnx = download_checkpoint(det_url) if not os.path.exists(det_url) else det_url
+
         pose_onnx = download_checkpoint(pose_url) if not os.path.exists(pose_url) else pose_url
 
+
+
         avail = ort.get_available_providers()
+
         use_dml = "DmlExecutionProvider" in avail
+
+        use_cuda = (not use_dml) and ("CUDAExecutionProvider" in avail)
+
         dev_id = 0
+
         gpu_name = "CPU"
 
-        if use_dml:
+
+
+        if use_cuda:
+
+            det = YOLOX(det_onnx, model_input_size=(640, 640), score_thr=0.35, backend="onnxruntime", device="cuda")
+
+            pose = RTMPose3d(pose_onnx, model_input_size=(288, 384), backend="onnxruntime", device="cuda")
+
+            RTM_DEVICE_LABEL = "NVIDIA CUDA GPU"
+
+        elif use_dml:
+
             dev_id, gpu_name = pick_best_dml_device()
+
             # Monkey-patch rtmlib BaseTool provider lookup so it loads directly onto the RTX GPU once!
+
             from rtmlib.tools import base as rtm_base
 
+
+
             rtm_base.RTMLIB_SETTINGS["onnxruntime"]["dml_best"] = (
+
                 "DmlExecutionProvider",
+
                 {"device_id": dev_id},
+
             )
+
             orig_sess = ort.InferenceSession
 
+
+
             def _dml_sess(path_or_bytes, *a, **kw):
+
                 return _make_ort_session(path_or_bytes, True, dev_id, session_cls=orig_sess)
 
+
+
             ort.InferenceSession = _dml_sess
+
             try:
+
                 det = YOLOX(det_onnx, model_input_size=(640, 640), score_thr=0.35, backend="onnxruntime", device="dml_best")
+
                 pose = RTMPose3d(pose_onnx, model_input_size=(288, 384), backend="onnxruntime", device="dml_best")
+
             finally:
+
                 ort.InferenceSession = orig_sess
 
+
+
             # Warmup once on RTX GPU so first user request is instant!
+
             det.session.run(None, {det.session.get_inputs()[0].name: np.zeros((1, 3, 640, 640), dtype=np.float32)})
+
             pose.session.run(None, {pose.session.get_inputs()[0].name: np.zeros((1, 3, 384, 288), dtype=np.float32)})
+
             RTM_DEVICE_LABEL = f"{gpu_name} (DirectML GPU)"
+
         else:
+
             det = YOLOX(det_onnx, model_input_size=(640, 640), score_thr=0.35, backend="onnxruntime", device="cpu")
+
             pose = RTMPose3d(pose_onnx, model_input_size=(288, 384), backend="onnxruntime", device="cpu")
+
             RTM_DEVICE_LABEL = "CPU"
 
+
+
         RTM_DET = det
+
         RTM_POSE = pose
+
+        try:
+
+            print(f"[GPU Check] RTM_DET providers : {det.session.get_providers()}")
+
+            print(f"[GPU Check] RTM_POSE providers: {pose.session.get_providers()}")
+
+        except Exception:
+
+            pass
+
         depth_onnx = BASE_DIR / "models" / "depth_anything_v2_small.onnx"
+
         if depth_onnx.exists() and DEPTH_ENGINE is None:
+
             try:
+
                 DEPTH_ENGINE = DepthAnythingV2Engine(depth_onnx, use_dml=use_dml, device_id=dev_id, input_size=252)
+
                 print(f"Depth-Anything-V2-Small 3D READY on {RTM_DEVICE_LABEL}!")
+
             except Exception as dexc:
+
                 print("Depth-Anything-V2 init warning:", dexc)
+
         RTM_STATUS = "ready"
+
         return RTM_DET, RTM_POSE
 
 
+
+
+
 def _preload_bg():
+
     try:
+
         get_rtmw3d_models()
+
         print(f"RTMW3D-X v6.0 READY on {RTM_DEVICE_LABEL}!")
+
     except Exception as exc:
+
         global RTM_STATUS
+
         RTM_STATUS = f"error: {exc}"
+
         print("RTMW3D-X preload warning:", exc)
 
 
-threading.Thread(target=_preload_bg, daemon=True).start()
+
+
+
+
+
+
+
 
 
 def safe_name(name: str) -> str:
+
     return re.sub(r"[^a-zA-Z0-9._-]", "_", os.path.basename(name))
 
 
+
+
+
 def convert_blend_to_glb(blend_path: Path):
+
     glb_path = blend_path.with_suffix(".glb")
+
     if not BLENDER_LAUNCHER.exists() or not EXPORT_HELPER.exists():
+
         return glb_path if glb_path.exists() else None
+
     try:
+
         if glb_path.exists():
+
             glb_path.unlink()
+
         subprocess.Popen(
+
             [str(BLENDER_LAUNCHER), "-b", str(blend_path), "-P", str(EXPORT_HELPER), "--", str(glb_path)],
+
             stdout=subprocess.DEVNULL,
+
             stderr=subprocess.DEVNULL,
+
         )
+
         for _ in range(40):
+
             if glb_path.exists() and glb_path.stat().st_size > 1000:
+
                 time.sleep(0.35)
+
                 return glb_path
+
             time.sleep(0.25)
+
     except Exception:
+
         pass
+
     return glb_path if glb_path.exists() else None
 
 
+
+
+
 # Map COCO-17 indices from RTMW3D-X -> MediaPipe-33 sparse landmark format
+
 # Includes eyes (1->2, 2->5) so anime characters with hair covering ears still track head turns!
+
 COCO_TO_MP = {
+
     0: 0,   # nose
+
     1: 2,   # left_eye
+
     2: 5,   # right_eye
+
     3: 7,   # left_ear
+
     4: 8,   # right_ear
+
     5: 11,  # left_shoulder
+
     6: 12,  # right_shoulder
+
     7: 13,  # left_elbow
+
     8: 14,  # right_elbow
+
     9: 15,  # left_wrist
+
     10: 16, # right_wrist
+
     11: 23, # left_hip
+
     12: 24, # right_hip
+
     13: 25, # left_knee
+
     14: 26, # right_knee
+
     15: 27, # left_ankle
+
     16: 28, # right_ankle
+    17: 31, # left_big_toe -> MP left foot index
+    19: 29, # left_heel
+    20: 32, # right_big_toe -> MP right foot index
+    22: 30, # right_heel
+
 }
 
 
+
+
+
 def filter_valid_bboxes(bboxes, w, h, max_actors=4):
+
     """Drop tiny corner channel watermarks/avatars and sort by prominent size."""
+
     if bboxes is None or len(bboxes) == 0:
+
         return []
+
     frame_area = float(max(1, w * h))
+
     scored = []
+
     for b in bboxes:
+
         x1, y1, x2, y2 = float(b[0]), float(b[1]), float(b[2]), float(b[3])
+
         bw = max(0.0, x2 - x1)
+
         bh = max(0.0, y2 - y1)
+
         area_ratio = (bw * bh) / frame_area
+
         if area_ratio < 0.018 or bh < 0.14 * h:
+
             continue
+
         # Ignore tiny corner logo boxes in top-right/top-left 18% corner
+
         cx, cy = (x1 + x2) * 0.5 / w, (y1 + y2) * 0.5 / h
+
         if area_ratio < 0.045 and cy < 0.20 and (cx > 0.78 or cx < 0.22):
+
             continue
+
         scored.append((area_ratio, [x1, y1, x2, y2]))
+
     scored.sort(key=lambda x: x[0], reverse=True)
+
     return [b for _, b in scored[:max_actors]]
 
 
+
+
+
 def run_rtmw3d_on_bgr(det_model, pose_model, bgr_img, max_actors=4, cached_bboxes=None):
+
     h, w = bgr_img.shape[:2]
+
     if h == 0 or w == 0:
+
         return [], [], []
 
+
+
     # Downscale >960px frames to accelerate OpenCV affine preprocessing with zero AI loss
+
     work = bgr_img
+
     if w > 960:
+
         sc_w = 960.0 / float(w)
+
         work = cv2.resize(bgr_img, (960, max(1, int(h * sc_w))), interpolation=cv2.INTER_AREA)
+
     wh, ww = work.shape[:2]
 
+
+
     with RTM_INFER_LOCK:
+
         if cached_bboxes is not None and len(cached_bboxes) > 0:
+
             good_boxes = cached_bboxes
+
         else:
+
             raw_boxes = det_model(work)
+
             good_boxes = filter_valid_bboxes(raw_boxes, ww, wh, max_actors=max_actors)
 
+
+
         # CRITICAL FIX: Never call pose_model when YOLOX finds 0 people (prevents flower/ship hallucinations!)
+
         if not good_boxes:
+
             return [], [], []
+
+
 
         kp3d, scores, _simcc, kp2d = pose_model(work, bboxes=good_boxes)
 
+
+
     if kp3d is None or len(kp3d) == 0:
+
         return [], [], []
 
+
+
     # Validate each person via TOP-6 visible body joints so bust/medium anime shots are NEVER dropped!
+
     persons = []
+
     for p_idx in range(len(kp3d)):
+
         body = scores[p_idx][:17]
+
         top6 = float(np.mean(np.sort(body)[-6:]))
+
         vis_n = int(np.sum(body >= 0.34))
+
         # Also require at least 1 shoulder or torso joint OR clear head/arms
+
         upper_vis = int(np.sum(body[:11] >= 0.34))
+
         if top6 < 0.40 or vis_n < 4 or upper_vis < 3:
+
             continue
+
         persons.append((top6, p_idx))
+
     persons.sort(key=lambda x: x[0], reverse=True)
+
     persons = persons[:max_actors]
 
+
+
     world_list = []
+
     lm2d_list = []
+
     next_boxes = []
+
     for _sc, p_idx in persons:
+
         w33 = [{"x": 0.0, "y": 0.0, "z": 0.0, "visibility": 0.0} for _ in range(33)]
+
         l33 = [{"x": 0.5, "y": 0.5, "z": 0.0, "visibility": 0.0} for _ in range(33)]
 
+
+
         # Compute exact pixel-to-meter scale from 2D image coordinates so straight/tilted angles
+
         # match the video 100.0% with ZERO crop-aspect distortion!
+
         sc_arr = scores[p_idx]
+
         k2_arr = kp2d[p_idx]
+
         if sc_arr[5] >= 0.30 and sc_arr[6] >= 0.30 and sc_arr[11] >= 0.30 and sc_arr[12] >= 0.30:
+
             sh_mx = 0.5 * float(k2_arr[5][0] + k2_arr[6][0])
+
             sh_my = 0.5 * float(k2_arr[5][1] + k2_arr[6][1])
+
             hp_mx = 0.5 * float(k2_arr[11][0] + k2_arr[12][0])
+
             hp_my = 0.5 * float(k2_arr[11][1] + k2_arr[12][1])
+
             torso_px = float(np.hypot(sh_mx - hp_mx, sh_my - hp_my))
+
             sh_w_px = float(np.hypot(k2_arr[5][0] - k2_arr[6][0], k2_arr[5][1] - k2_arr[6][1]))
+
             ref_px = max(torso_px, sh_w_px * 1.42, 24.0)
+
             origin_x, origin_y = hp_mx, hp_my
+
         elif sc_arr[5] >= 0.30 and sc_arr[6] >= 0.30:
+
             sh_w_px = float(np.hypot(k2_arr[5][0] - k2_arr[6][0], k2_arr[5][1] - k2_arr[6][1]))
+
             ref_px = max(sh_w_px * 1.48, 24.0)
+
             origin_x = 0.5 * float(k2_arr[5][0] + k2_arr[6][0])
+
             origin_y = 0.5 * float(k2_arr[5][1] + k2_arr[6][1]) + ref_px
+
         else:
+
             ref_px = max(float(wh) * 0.25, 32.0)
+
             origin_x, origin_y = float(ww) * 0.5, float(wh) * 0.5
 
+
+
         px_per_meter = ref_px / 0.52  # Human torso = 0.52m (isotropic 1:1 with z3 meters!)
+
         # Anchor z3 relative to shoulder/hip torso center so z3 noise doesn't drift
+
         torso_c_idxs = [ci for ci in (5, 6, 11, 12) if sc_arr[ci] >= 0.30]
+
         z_center = float(np.mean([kp3d[p_idx][ci][2] for ci in torso_c_idxs])) if torso_c_idxs else 0.0
 
+
+
         xs, ys = [], []
+
         for c_idx, mp_idx in COCO_TO_MP.items():
+
+            if c_idx >= len(sc_arr) or c_idx >= len(kp3d[p_idx]) or c_idx >= len(k2_arr):
+                continue
             _x3, _y3, z3 = kp3d[p_idx][c_idx]
+
             x2, y2 = k2_arr[c_idx]
+
             sc = float(sc_arr[c_idx])
+
             if sc >= 0.34:
+
                 xs.append(float(x2))
+
                 ys.append(float(y2))
+
+            rel_z = float(z3) - z_center
+
+            w33[mp_idx] = {
+
+                "x": round(float((x2 - origin_x) / px_per_meter), 4),
+
+                "y": round(float((y2 - origin_y) / px_per_meter), 4),
+
+                "z": round(rel_z, 4),
+
+                "visibility": round(sc, 3),
+
+            }
+
+            l33[mp_idx] = {
+
+                "x": round(float(x2 / ww), 4),
+
+                "y": round(float(y2 / wh), 4),
+
+                "z": round(rel_z, 4),
+
+                "visibility": round(sc, 3),
+
+            }
+
+        # Blend little toe into the foot-index slot so all 6 Wholebody foot joints are used.
+        for mp_idx, srcs in ((31, (17, 18)), (32, (20, 21))):
+            acc = []
+            for c_idx in srcs:
+                if c_idx >= len(sc_arr) or c_idx >= len(kp3d[p_idx]) or c_idx >= len(k2_arr):
+                    continue
+                sc_ft = float(sc_arr[c_idx])
+                if sc_ft < 0.34:
+                    continue
+                acc.append((
+                    sc_ft,
+                    float(k2_arr[c_idx][0]),
+                    float(k2_arr[c_idx][1]),
+                    float(kp3d[p_idx][c_idx][2]),
+                ))
+            if not acc:
+                continue
+            wsum = sum(p[0] for p in acc) or 1.0
+            x2 = sum(p[0] * p[1] for p in acc) / wsum
+            y2 = sum(p[0] * p[2] for p in acc) / wsum
+            z3 = sum(p[0] * p[3] for p in acc) / wsum
+            sc_ft = max(p[0] for p in acc)
             rel_z = float(z3) - z_center
             w33[mp_idx] = {
                 "x": round(float((x2 - origin_x) / px_per_meter), 4),
                 "y": round(float((y2 - origin_y) / px_per_meter), 4),
                 "z": round(rel_z, 4),
-                "visibility": round(sc, 3),
+                "visibility": round(sc_ft, 3),
             }
             l33[mp_idx] = {
                 "x": round(float(x2 / ww), 4),
                 "y": round(float(y2 / wh), 4),
                 "z": round(rel_z, 4),
-                "visibility": round(sc, 3),
+                "visibility": round(sc_ft, 3),
             }
+
         world_list.append(w33)
+
         lm2d_list.append(l33)
+
         if xs and ys:
+
             pad_x = max(36.0, (max(xs) - min(xs)) * 0.25)
+
             pad_y = max(36.0, (max(ys) - min(ys)) * 0.25)
+
             next_boxes.append([
+
                 max(0.0, min(xs) - pad_x),
+
                 max(0.0, min(ys) - pad_y),
+
                 min(float(ww), max(xs) + pad_x),
+
                 min(float(wh), max(ys) + pad_y),
+
             ])
+
     return world_list, lm2d_list, next_boxes
 
 
+
+
+
 def encode_preview_jpeg(bgr_img, max_w=480):
+
     h, w = bgr_img.shape[:2]
+
     if w > max_w:
+
         scale = max_w / float(w)
+
         bgr_img = cv2.resize(bgr_img, (max_w, max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+
     ok, buf = cv2.imencode(".jpg", bgr_img, [int(cv2.IMWRITE_JPEG_QUALITY), 76])
+
     if not ok:
+
         return ""
+
     return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
 
 
+
+
+
 def analyze_media_bytes(
+
     filename: str,
+
     raw_bytes: bytes,
+
     max_actors: int = 4,
-    target_fps: float = 20.0,
-    max_frames: int = 240,
+
+    target_fps: float = 12.0,
+
+    max_frames: int = 0,
+
     start_sec: float = 0.0,
+
     end_sec: float = 0.0,
+
     fast_track: bool = True,
+
     use_rsi: bool = True,
+
     use_depth: bool = True,
+
     progress_cb=None,
+
 ):
+
     det_model, pose_model = get_rtmw3d_models()
+
     ext = Path(filename).suffix.lower()
+
     frames_bgr = []
+
     timestamps = []
+
     media_kind = "video"
+
     src_w, src_h, src_duration = 0, 0, 0.0
 
+
+
+    frame_q = None
+    decode_thread = None
+    decode_cancel = None
+    decode_err = {}
+    decode_label = "CPU"
+    infer_started = threading.Event()
+    est_samples_hint = 0
+    video_tmp = None
+
     if ext == ".gif":
+
         media_kind = "gif"
+
         pil_img = Image.open(io.BytesIO(raw_bytes))
+
         t_acc = 0.0
+
         all_gif = []
+
         for fr in ImageSequence.Iterator(pil_img):
+
             dur = max(0.03, float(fr.info.get("duration", 60)) / 1000.0)
+
             rgb = np.array(fr.convert("RGB"))
+
             bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+
             all_gif.append((t_acc, bgr))
+
             t_acc += dur
+
         src_duration = t_acc
+
         if all_gif:
+
             src_h, src_w = all_gif[0][1].shape[:2]
+
         filtered = [(t, b) for t, b in all_gif if t >= start_sec and (end_sec <= 0 or t <= end_sec)]
-        step = max(1, int(np.ceil(len(filtered) / max_frames))) if filtered else 1
+
+        step = max(1, int(np.ceil(len(filtered) / max_frames))) if (filtered and max_frames and max_frames > 0) else 1
+
         for t_s, bgr in filtered[::step]:
+
             timestamps.append(round(t_s, 3))
+
             frames_bgr.append(bgr)
+
+
 
     elif ext in (".png", ".jpg", ".jpeg", ".webp", ".bmp"):
+
         media_kind = "image"
+
         arr = np.frombuffer(raw_bytes, dtype=np.uint8)
+
         bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+
         if bgr is not None:
+
             src_h, src_w = bgr.shape[:2]
+
             timestamps.append(0.0)
+
             frames_bgr.append(bgr)
 
+
+
     else:
+
         media_kind = "video"
+
         with tempfile.NamedTemporaryFile(suffix=ext or ".mp4", delete=False) as tf:
+
             tf.write(raw_bytes)
+
             tmp_path = tf.name
+
         try:
-            cap = cv2.VideoCapture(tmp_path)
+
+            cap, decode_label = open_hw_video(tmp_path)
+            if not cap.isOpened():
+                raise RuntimeError("Không mở được video để GPU lấy frame")
+            video_tmp = tmp_path
             src_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+            if src_fps < 1:
+                src_fps = 30.0
             total_src = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
             src_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
             src_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
@@ -434,613 +990,1268 @@ def analyze_media_bytes(
 
             sample_dt = 1.0 / max(2.0, float(target_fps))
             span_sec = span_f / src_fps
-            est_samples = min(max_frames, max(1, int(np.ceil(span_sec / sample_dt))))
-            next_t = start_sec
-            # Fast sequential decode using grab() (avoids slow H.264 random seek!)
-            if start_f > 0:
-                cap.set(cv2.CAP_PROP_POS_FRAMES, start_f)
-            idx = start_f
-            decode_t0 = time.time()
-            while idx < end_f and len(frames_bgr) < max_frames:
-                t_now = idx / src_fps
-                if t_now + 1e-4 >= next_t:
-                    ret, frame = cap.read()
-                    if not ret:
-                        break
-                    timestamps.append(round(t_now, 3))
-                    frames_bgr.append(frame)
-                    next_t += sample_dt
-                else:
-                    if not cap.grab():
-                        break
-                idx += 1
-                if progress_cb and (idx - start_f) % 24 == 0:
-                    elapsed = max(0.05, time.time() - decode_t0)
-                    progress_cb(len(frames_bgr), est_samples, 0, (idx - start_f) / elapsed, "decode")
-            cap.release()
+            effective_max = max_frames if (max_frames and max_frames > 0) else 100000
+            est_samples = min(effective_max, max(1, int(np.ceil(span_sec / sample_dt))))
+            est_samples_hint = est_samples
+            frame_q = queue.Queue(maxsize=6)
+            decode_cancel = threading.Event()
+
+            def _decode_worker():
+                idx = start_f
+                next_sample_t = start_sec
+                decode_t0 = time.time()
+                queued = 0
+                phase = "gpu_decode" if str(decode_label).startswith("D3D11") else "decode"
+                try:
+                    if start_f > 0:
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, start_f)
+                    while idx < end_f and queued < effective_max and not decode_cancel.is_set():
+                        t_now = idx / src_fps
+                        if t_now + 1e-4 >= next_sample_t:
+                            ret, frame = cap.read()
+                            if not ret:
+                                break
+                            fh, fw = frame.shape[:2]
+                            if fw > 960:
+                                sc_w = 960.0 / float(fw)
+                                frame = cv2.resize(
+                                    frame,
+                                    (960, max(1, int(fh * sc_w))),
+                                    interpolation=cv2.INTER_LINEAR,
+                                )
+                            while not decode_cancel.is_set():
+                                try:
+                                    frame_q.put((round(t_now, 3), frame), timeout=0.25)
+                                    break
+                                except queue.Full:
+                                    continue
+                            else:
+                                break
+                            queued += 1
+                            next_sample_t += sample_dt
+                        else:
+                            if not cap.grab():
+                                break
+                        idx += 1
+                        if progress_cb and not infer_started.is_set() and (idx - start_f) % 12 == 0:
+                            elapsed = max(0.05, time.time() - decode_t0)
+                            progress_cb(queued, est_samples, 0, queued / elapsed, phase)
+                except Exception as exc:
+                    decode_err["err"] = exc
+                finally:
+                    try:
+                        frame_q.put(None, timeout=1.0)
+                    except Exception:
+                        pass
+                    cap.release()
+
+            decode_thread = threading.Thread(target=_decode_worker, daemon=True)
+            decode_thread.start()
+
         finally:
+
             try:
-                os.unlink(tmp_path)
+
+                pass  # unlinked after GPU grab thread finishes
+
+            except Exception:
+
+                pass
+
+
+
+    total_n = len(frames_bgr) if frame_q is None else max(1, est_samples_hint)
+
+    if progress_cb and frame_q is None:
+
+        progress_cb(0, total_n, 0, 0.0, "gpu")
+
+
+
+    results = []
+
+    prev_tiny = None
+
+    prev_hist = None
+
+    prev_boxes = None
+
+    detected_count = 0
+
+    detected_indices = []
+
+    t_begin = time.time()
+
+    pose_elapsed = 0.05
+
+
+
+    def _iter_scan_frames():
+        if frame_q is None:
+            for i, (t_s, bgr) in enumerate(zip(timestamps, frames_bgr)):
+                yield i, t_s, bgr
+            return
+        i = 0
+        while True:
+            item = frame_q.get()
+            if item is None:
+                break
+            infer_started.set()
+            t_s, bgr = item
+            timestamps.append(t_s)
+            frames_bgr.append(bgr)
+            yield i, t_s, bgr
+            i += 1
+
+    try:
+        for i, t_s, bgr in _iter_scan_frames():
+
+            small_bgr = cv2.resize(bgr, (64, 36), interpolation=cv2.INTER_AREA)
+
+            tiny = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY)
+
+            hsv = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2HSV)
+
+            cur_hist = cv2.calcHist([hsv], [0, 1], None, [12, 8], [0, 180, 0, 256])
+
+            cv2.normalize(cur_hist, cur_hist)
+
+            cut_diff = float(np.mean(np.abs(tiny.astype(np.float32) - prev_tiny.astype(np.float32)))) if prev_tiny is not None else 99.0
+
+            hist_dist = (1.0 - float(cv2.compareHist(prev_hist, cur_hist, cv2.HISTCMP_CORREL))) if prev_hist is not None else 1.0
+
+            is_cut = (i == 0) or (cut_diff > 20.0) or (hist_dist > 0.28)
+
+            prev_tiny = tiny
+
+            prev_hist = cur_hist
+
+
+
+            use_cached = fast_track and (not is_cut) and (i % 2 == 1) and (prev_boxes is not None and len(prev_boxes) > 0) and (cut_diff < 11.0) and (hist_dist < 0.14)
+
+            w_list, l_list, next_boxes = run_rtmw3d_on_bgr(
+
+                det_model,
+
+                pose_model,
+
+                bgr,
+
+                max_actors=max_actors,
+
+                cached_bboxes=prev_boxes if use_cached else None,
+
+            )
+
+            # If cached tracking returned nothing, immediately re-run full YOLOX detector!
+
+            if use_cached and len(w_list) == 0:
+
+                w_list, l_list, next_boxes = run_rtmw3d_on_bgr(det_model, pose_model, bgr, max_actors=max_actors, cached_bboxes=None)
+
+
+
+            prev_boxes = next_boxes if next_boxes else None
+
+            if len(w_list) > 0:
+
+                detected_count += 1
+
+                detected_indices.append(i)
+
+
+
+            results.append({
+
+                "t": t_s,
+
+                "cut": is_cut,
+
+                "worldLandmarks": w_list,
+
+                "landmarks": l_list,
+
+                "preview": encode_preview_jpeg(bgr) if media_kind in ("gif", "image") else None,
+
+            })
+
+
+
+            if progress_cb and ((i + 1) % 3 == 0 or i + 1 == total_n):
+
+                elapsed = max(0.05, time.time() - t_begin)
+
+                progress_cb(i + 1, total_n, detected_count, (i + 1) / elapsed, "gpu")
+
+        pose_elapsed = max(0.05, time.time() - t_begin)
+    finally:
+        if decode_cancel is not None:
+            decode_cancel.set()
+        if decode_thread is not None:
+            decode_thread.join(timeout=30)
+        if video_tmp:
+            try:
+                os.unlink(video_tmp)
             except Exception:
                 pass
 
+    if decode_err.get("err"):
+        raise decode_err["err"]
     total_n = len(frames_bgr)
-    if progress_cb:
-        progress_cb(0, total_n, 0, 0.0, "gpu")
 
-    results = []
-    prev_tiny = None
-    prev_hist = None
-    prev_boxes = None
-    detected_count = 0
-    detected_indices = []
-    t_begin = time.time()
-    pose_elapsed = 0.05
 
-    for i, (t_s, bgr) in enumerate(zip(timestamps, frames_bgr)):
-        small_bgr = cv2.resize(bgr, (64, 36), interpolation=cv2.INTER_AREA)
-        tiny = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY)
-        hsv = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2HSV)
-        cur_hist = cv2.calcHist([hsv], [0, 1], None, [12, 8], [0, 180, 0, 256])
-        cv2.normalize(cur_hist, cur_hist)
-        cut_diff = float(np.mean(np.abs(tiny.astype(np.float32) - prev_tiny.astype(np.float32)))) if prev_tiny is not None else 99.0
-        hist_dist = (1.0 - float(cv2.compareHist(prev_hist, cur_hist, cv2.HISTCMP_CORREL))) if prev_hist is not None else 1.0
-        is_cut = (i == 0) or (cut_diff > 20.0) or (hist_dist > 0.28)
-        prev_tiny = tiny
-        prev_hist = cur_hist
-
-        use_cached = fast_track and (not is_cut) and (i % 2 == 1) and (prev_boxes is not None and len(prev_boxes) > 0) and (cut_diff < 11.0) and (hist_dist < 0.14)
-        w_list, l_list, next_boxes = run_rtmw3d_on_bgr(
-            det_model,
-            pose_model,
-            bgr,
-            max_actors=max_actors,
-            cached_bboxes=prev_boxes if use_cached else None,
-        )
-        # If cached tracking returned nothing, immediately re-run full YOLOX detector!
-        if use_cached and len(w_list) == 0:
-            w_list, l_list, next_boxes = run_rtmw3d_on_bgr(det_model, pose_model, bgr, max_actors=max_actors, cached_bboxes=None)
-
-        prev_boxes = next_boxes if next_boxes else None
-        if len(w_list) > 0:
-            detected_count += 1
-            detected_indices.append(i)
-
-        results.append({
-            "t": t_s,
-            "cut": is_cut,
-            "worldLandmarks": w_list,
-            "landmarks": l_list,
-            "preview": encode_preview_jpeg(bgr) if media_kind in ("gif", "image") else None,
-        })
-
-        if progress_cb and ((i + 1) % 3 == 0 or i + 1 == total_n):
-            elapsed = max(0.05, time.time() - t_begin)
-            progress_cb(i + 1, total_n, detected_count, (i + 1) / elapsed, "gpu")
-    pose_elapsed = max(0.05, time.time() - t_begin)
 
     # --- CLIP-WIDE SELF-CALIBRATING 3D DEPTH & ANTI-ACCORDION RECONSTRUCTION ---
+
     # Curriculum: clip này dùng thước đo sâu của các clip trước, không tự nới Z.
+
     depth_cfg = None
+
     if use_depth and DEPTH_ENGINE is not None and DEPTH_ENGINE.ready and detected_count > 0:
+
         depth_cfg = depth_cfg_for_scan(load_rsi_memory(RSI_MEMORY_FILE))
+
         if progress_cb:
+
             progress_cb(0, total_n, detected_count, 0.0, "depth")
+
         results = DEPTH_ENGINE.fuse_sequence_depth(
+
             results, frames_bgr, max_actors=max_actors, learned_depth_cfg=depth_cfg
+
         )
+
+
 
     # --- CLOSED-LOOP RECURSIVE SELF-IMPROVEMENT (4 PASSES) ---
+
     rsi_summary = None
+
     if use_rsi and len(results) >= 2 and detected_count > 0:
+
         if progress_cb:
+
             progress_cb(0, total_n, detected_count, 0.0, "rsi")
 
+
+
         def _rescan_blur_fn(enh_bgr, forced_boxes):
+
             w_r, l_r, _ = run_rtmw3d_on_bgr(det_model, pose_model, enh_bgr, max_actors=max_actors, cached_bboxes=forced_boxes)
+
             return w_r, l_r
 
+
+
         results, rsi_summary = run_rsi_refinement(
+
             results,
+
             frames_bgr,
+
             src_w,
+
             src_h,
+
             mem_path=RSI_MEMORY_FILE,
+
             diag_dir=AI_MEM_DIR,
+
             rescan_frame_fn=_rescan_blur_fn,
+
             max_actors=max_actors,
+
         )
+
         detected_indices = [idx_r for idx_r, r in enumerate(results) if len(r.get("worldLandmarks") or []) > 0]
+
         detected_count = len(detected_indices)
 
+
+
     depth_learn = None
+
     if depth_cfg is not None and DEPTH_ENGINE is not None:
+
         mem = load_rsi_memory(RSI_MEMORY_FILE)
+
         tags = (rsi_summary or {}).get("profile_tags") or {}
+
         if not tags:
+
             try:
+
                 _, tags = classify_video_profile(results, frames_bgr)
+
             except Exception:
+
                 tags = {}
+
         depth_learn = absorb_depth_clip(mem, DEPTH_ENGINE.last_depth_stats, tags)
+
         save_rsi_memory(RSI_MEMORY_FILE, mem)
+
         if rsi_summary is not None:
+
             rsi_summary["depth_learn"] = depth_learn
 
+
+
     # Guarantee crisp preview JPEGs on 5 evenly-spaced detected frames for exact diagnostic snapshots!
+
     if media_kind == "video" and detected_indices:
+
         k = min(5, len(detected_indices))
+
         for s in range(k):
+
             di = detected_indices[int((s * (len(detected_indices) - 1)) / max(1, k - 1))]
+
             if not results[di]["preview"]:
+
                 results[di]["preview"] = encode_preview_jpeg(frames_bgr[di])
 
+
+
     elapsed_total = max(0.05, time.time() - t_begin)
+
     pose_fps = round(total_n / max(0.05, pose_elapsed), 1)
+
     return {
+
         "ok": True,
+
         "engine": f"RTMW3D-X + DepthV2 3D · {RTM_DEVICE_LABEL}" if (use_depth and DEPTH_ENGINE and DEPTH_ENGINE.ready) else f"RTMW3D-X v7.0 RSI · {RTM_DEVICE_LABEL}",
+
         "device": RTM_DEVICE_LABEL,
+        "decode": decode_label,
+
         "depth_v2": bool(use_depth and DEPTH_ENGINE and DEPTH_ENGINE.ready),
+
         "media_kind": media_kind,
+
         "width": src_w,
+
         "height": src_h,
+
         "duration": round(src_duration, 2),
+
         "elapsed_sec": round(elapsed_total, 2),
+
         "pose_sec": round(pose_elapsed, 2),
+
         "speed_fps": pose_fps,
+
         "total_frames": total_n,
+
         "detected_frames": detected_count,
+
         "rsi": rsi_summary,
+
         "depth_learn": depth_learn,
+
         "frames": results,
+
     }
 
 
+
+
+
 class MocapBridgeHandler(SimpleHTTPRequestHandler):
+
     def __init__(self, *args, **kwargs):
+
         super().__init__(*args, directory=str(BASE_DIR), **kwargs)
 
+
+
     def end_headers(self):
+
         self.send_header("Access-Control-Allow-Origin", "*")
+
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
         self.send_header("Cache-Control", "no-store")
+
         super().end_headers()
 
+
+
     def do_OPTIONS(self):
+
         self.send_response(204)
+
         self.end_headers()
 
+
+
     def do_GET(self):
+
         parsed = urllib.parse.urlparse(self.path)
+
         path = parsed.path
 
+
+
         if path == "/api/health":
+
             mem = load_rsi_memory(RSI_MEMORY_FILE)
+
             self._send_json({
+
                 "ok": True,
+
                 "has_data": LATEST_MOCAP is not None,
+
                 "rtmw3d": RTM_STATUS,
+
                 "depth_v2": bool(DEPTH_ENGINE and DEPTH_ENGINE.ready),
+
                 "device": RTM_DEVICE_LABEL,
+
                 "rsi_runs": mem.get("total_runs", 0),
+
                 "rsi_best_z": mem.get("best_z_scale", 0.55),
+
                 "depth_stage": (mem.get("depth_curriculum") or {}).get("stage", "LOCK"),
+
                 "depth_confidence": (mem.get("depth_curriculum") or {}).get("confidence", 0.0),
+
                 "depth_clips": (mem.get("depth_curriculum") or {}).get("clips_accepted", 0),
+
             })
+
             return
+
+
 
         if path == "/api/rsi_memory":
+
             self._send_json({"ok": True, "memory": load_rsi_memory(RSI_MEMORY_FILE)})
+
             return
+
+
 
         if path == "/api/analyze_status":
+
             qs = urllib.parse.parse_qs(parsed.query)
+
             job_id = (qs.get("job") or [""])[0]
+
             with JOBS_LOCK:
+
                 job = JOBS.get(job_id)
+
                 if not job:
+
                     self._send_json({"ok": False, "error": "Job not found"}, 404)
+
                     return
+
                 resp = {
+
                     "ok": True,
+
                     "status": job["status"],
+
                     "done": job["done"],
+
                     "total": job["total"],
+
                     "detected": job["detected"],
+
                     "speed_fps": job["speed_fps"],
+
                     "phase": job.get("phase") or "gpu",
+                    "decode": LAST_DECODE_LABEL,
+
                     "device": RTM_DEVICE_LABEL,
+
                 }
+
                 if job["status"] == "done":
+
                     resp["result"] = job["result"]
+
                 elif job["status"] == "error":
+
                     resp["error"] = job.get("error", "Unknown error")
+
             self._send_json(resp)
+
             if job["status"] in ("done", "error"):
+
                 with JOBS_LOCK:
+
                     JOBS.pop(job_id, None)
+
             return
+
+
 
         if path == "/api/default_asset":
+
             default_blend = ASSETS_DIR / "mrxeno_r15_rig" / "MrXen0_R15RIG_v1.2.blend"
+
             default_glb = ASSETS_DIR / "mrxeno_r15_rig" / "MrXen0_R15RIG_v1.2.glb"
+
             if default_blend.exists():
+
                 self._send_json({
+
                     "ok": True,
+
                     "asset": {
+
                         "folder": "mrxeno_r15_rig",
+
                         "primary_name": default_blend.name,
+
                         "primary_ext": ".blend",
+
                         "primary_path": str(default_blend),
+
                         "primary_url": "/assets/mrxeno_r15_rig/MrXen0_R15RIG_v1.2.blend",
+
                         "preview_glb_url": "/assets/mrxeno_r15_rig/MrXen0_R15RIG_v1.2.glb" if default_glb.exists() else None,
+
                     },
+
                 })
+
             else:
+
                 self._send_json({"ok": False})
+
             return
+
+
 
         if path == "/api/scene_set":
+
             if SCENE_SET_FILE.exists():
+
                 try:
+
                     data = json.loads(SCENE_SET_FILE.read_text(encoding="utf-8"))
+
                     self._send_json({"ok": True, "scene_set": data})
+
                 except Exception as exc:
+
                     self._send_json({"ok": False, "error": str(exc)}, 500)
+
             else:
+
                 self._send_json({"ok": False, "scene_set": None})
+
             return
+
+
 
         if path == "/api/latest_mocap":
+
             if LATEST_MOCAP is None:
+
                 self._send_json({"ok": False, "error": "Chua co du lieu mocap."}, 404)
+
             else:
+
                 self._send_json({"ok": True, "data": LATEST_MOCAP})
+
             return
+
+
 
         if path == "/api/postprocess_fixes":
+
             PP_ROOT_DIR.mkdir(parents=True, exist_ok=True)
+
             qs = urllib.parse.parse_qs(parsed.query)
+
             req_file = qs.get("file", [None])[0]
+
             sub_fixes = []
+
             for sub in PP_ROOT_DIR.iterdir():
+
                 if sub.is_dir():
+
                     fx = sub / "fixes.json"
+
                     if fx.exists():
+
                         sub_fixes.append((fx.stat().st_mtime, f"{sub.name}/fixes.json", fx))
+
             sub_fixes.sort(key=lambda item: item[0], reverse=True)
+
             files = [{"name": n, "path": str(p)} for _, n, p in sub_fixes]
+
             latest_fix = PP_ROOT_DIR / "_latest_fixes.json"
+
             if latest_fix.exists():
+
                 files.append({"name": "_latest_fixes.json", "path": str(latest_fix)})
 
+
+
             target_path = None
+
             if req_file:
+
                 if "/" in req_file:
+
                     pkg_part = safe_name(req_file.split("/")[0])
+
                     cand = PP_ROOT_DIR / pkg_part / "fixes.json"
+
                 else:
+
                     stem = safe_name(req_file.replace("_fixes.json", ""))
+
                     cand_sub = PP_ROOT_DIR / stem / "fixes.json"
+
                     cand = cand_sub if cand_sub.exists() else (PP_ROOT_DIR / safe_name(req_file))
+
                 if cand.exists():
+
                     target_path = cand
+
             elif files:
+
                 target_path = Path(files[0]["path"])
 
+
+
             if target_path and target_path.exists():
+
                 try:
+
                     data = json.loads(target_path.read_text(encoding="utf-8"))
+
                     disp_name = f"{target_path.parent.name}/fixes.json" if target_path.name == "fixes.json" else target_path.name
+
                     self._send_json({"ok": True, "file": disp_name, "files": [f["name"] for f in files], "fixes": data})
+
                 except Exception as exc:
+
                     self._send_json({"ok": False, "error": str(exc)}, 500)
+
             else:
+
                 self._send_json({"ok": False, "files": [], "fixes": None})
+
             return
+
+
 
         super().do_GET()
 
+
+
     def do_POST(self):
+
         global LATEST_MOCAP
+
         length = int(self.headers.get("Content-Length", "0"))
+
         raw = self.rfile.read(length)
 
+
+
         if self.path == "/api/analyze_start":
+
             try:
+
                 payload = json.loads(raw.decode("utf-8"))
+
                 fname = payload.get("filename", "clip.mp4")
+
                 b64 = payload.get("data_b64", "")
+
                 if "," in b64:
+
                     b64 = b64.split(",", 1)[1]
+
                 raw_bytes = base64.b64decode(b64)
+
                 max_actors = int(payload.get("max_actors", 4))
-                target_fps = float(payload.get("target_fps", 20.0))
-                max_frames = int(payload.get("max_frames", 240))
+
+                target_fps = float(payload.get("target_fps", 12.0))
+
+                max_frames = int(payload.get("max_frames", 0))
+
                 start_sec = float(payload.get("start_sec", 0.0))
+
                 end_sec = float(payload.get("end_sec", 0.0))
+
                 fast_track = bool(payload.get("fast_track", True))
+
                 use_rsi = bool(payload.get("use_rsi", True))
+
                 use_depth = bool(payload.get("use_depth", True))
 
+
+
                 job_id = uuid.uuid4().hex[:12]
+
                 with JOBS_LOCK:
+
                     JOBS[job_id] = {
+
                         "status": "running",
+
                         "done": 0,
+
                         "total": 0,
+
                         "detected": 0,
+
                         "speed_fps": 0.0,
+
                         "phase": "upload",
+
                         "result": None,
+
                     }
 
+
+
                 def _worker():
+
                     def _cb(done, total, det_n, fps_sp, phase="gpu"):
+
                         with JOBS_LOCK:
+
                             if job_id in JOBS:
+
                                 JOBS[job_id]["done"] = done
+
                                 JOBS[job_id]["total"] = total
+
                                 JOBS[job_id]["detected"] = det_n
+
                                 JOBS[job_id]["speed_fps"] = round(fps_sp, 1)
+
                                 JOBS[job_id]["phase"] = phase
 
+
+
                     try:
+
                         res = analyze_media_bytes(
+
                             fname,
+
                             raw_bytes,
+
                             max_actors=max_actors,
+
                             target_fps=target_fps,
+
                             max_frames=max_frames,
+
                             start_sec=start_sec,
+
                             end_sec=end_sec,
+
                             fast_track=fast_track,
+
                             use_rsi=use_rsi,
+
                             use_depth=use_depth,
+
                             progress_cb=_cb,
+
                         )
+
                         with JOBS_LOCK:
+
                             if job_id in JOBS:
+
                                 JOBS[job_id]["status"] = "done"
+
                                 JOBS[job_id]["result"] = res
+
                                 JOBS[job_id]["done"] = res["total_frames"]
+
                                 JOBS[job_id]["total"] = res["total_frames"]
+
                                 JOBS[job_id]["detected"] = res["detected_frames"]
+
                                 JOBS[job_id]["speed_fps"] = res["speed_fps"]
+
                     except Exception as exc:
+
                         with JOBS_LOCK:
+
                             if job_id in JOBS:
+
                                 JOBS[job_id]["status"] = "error"
+
                                 JOBS[job_id]["error"] = str(exc)
 
+
+
                 threading.Thread(target=_worker, daemon=True).start()
+
                 self._send_json({"ok": True, "job_id": job_id, "device": RTM_DEVICE_LABEL})
+
             except Exception as exc:
+
                 self._send_json({"ok": False, "error": str(exc)}, 500)
+
             return
+
+
 
         if self.path == "/api/analyze_media":
+
             try:
+
                 payload = json.loads(raw.decode("utf-8"))
+
                 fname = payload.get("filename", "clip.mp4")
+
                 b64 = payload.get("data_b64", "")
+
                 if "," in b64:
+
                     b64 = b64.split(",", 1)[1]
+
                 raw_bytes = base64.b64decode(b64)
+
                 result = analyze_media_bytes(
+
                     fname,
+
                     raw_bytes,
+
                     max_actors=int(payload.get("max_actors", 4)),
-                    target_fps=float(payload.get("target_fps", 20.0)),
-                    max_frames=int(payload.get("max_frames", 240)),
+
+                    target_fps=float(payload.get("target_fps", 12.0)),
+
+                    max_frames=int(payload.get("max_frames", 0)),
+
                     start_sec=float(payload.get("start_sec", 0.0)),
+
                     end_sec=float(payload.get("end_sec", 0.0)),
+
                     fast_track=bool(payload.get("fast_track", True)),
+
                 )
+
                 self._send_json(result)
+
             except Exception as exc:
+
                 self._send_json({"ok": False, "error": str(exc)}, 500)
+
             return
+
+
 
         if self.path == "/api/save_mocap":
+
             try:
+
                 payload = json.loads(raw.decode("utf-8"))
+
                 LATEST_MOCAP = payload
+
                 DATA_FILE.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
                 self._send_json({"ok": True, "frames": len(payload.get("frames", [])), "scene": payload.get("scene", "scene_01")})
+
             except Exception as exc:
+
                 self._send_json({"ok": False, "error": str(exc)}, 400)
+
             return
+
+
 
         if self.path == "/api/scene_set":
+
             try:
+
                 payload = json.loads(raw.decode("utf-8"))
+
                 SCENE_SET_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
                 self._send_json({"ok": True, "props": len(payload.get("props", []))})
+
             except Exception as exc:
+
                 self._send_json({"ok": False, "error": str(exc)}, 400)
+
             return
+
+
 
         if self.path == "/api/rsi_learn_fix":
+
             try:
+
                 payload = json.loads(raw.decode("utf-8"))
+
                 profile_key = str(payload.get("profile_key") or "REAL_LIFE_FULL_SOLO_NORMAL_DANCE")
+
                 delta = payload.get("delta") if isinstance(payload.get("delta"), dict) else {}
+
                 res = learn_from_user_fix(RSI_MEMORY_FILE, profile_key, delta)
+
                 self._send_json({"ok": True, **res})
+
             except Exception as exc:
+
                 self._send_json({"ok": False, "error": str(exc)}, 400)
+
             return
+
+
 
         if self.path == "/api/save_diagnostic_log":
+
             try:
+
                 payload = json.loads(raw.decode("utf-8"))
+
                 SCAN_SNAP_DIR.mkdir(parents=True, exist_ok=True)
+
                 for old in SCAN_SNAP_DIR.glob("diag_*.png"):
+
                     old.unlink(missing_ok=True)
+
                 saved_imgs = []
+
                 for idx, snap in enumerate(payload.get("snapshots", []), start=1):
+
                     b64 = snap.get("image_b64", "")
+
                     if "," in b64:
+
                         b64 = b64.split(",", 1)[1]
+
                     img_path = SCAN_SNAP_DIR / f"diag_{idx:02d}_t{snap.get('t', 0):.2f}s.png"
+
                     img_path.write_bytes(base64.b64decode(b64))
+
                     saved_imgs.append(str(img_path))
+
                 log_doc = {
+
                     "scene": payload.get("scene", "unknown"),
+
                     "engine": payload.get("engine", RTM_DEVICE_LABEL),
+
                     "video_size": payload.get("video_size"),
+
                     "total_frames": payload.get("total_frames", 0),
+
                     "max_actors": payload.get("max_actors", 1),
+
                     "settings": payload.get("settings", {}),
+
                     "anomalies": payload.get("anomalies", []),
+
                     "sample_frames": payload.get("sample_frames", []),
+
                     "snapshot_files": saved_imgs,
+
                 }
+
                 log_path = SCAN_DIR / "diagnostic_log.json"
+
                 log_path.write_text(json.dumps(log_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
                 self._send_json({"ok": True, "log_path": str(log_path), "snapshots": len(saved_imgs), "anomalies": len(log_doc["anomalies"])})
+
             except Exception as exc:
+
                 self._send_json({"ok": False, "error": str(exc)}, 400)
+
             return
+
+
 
         if self.path == "/api/upload_asset":
+
             try:
+
                 payload = json.loads(raw.decode("utf-8"))
+
                 files = payload.get("files", [])
+
                 primary = next((f["name"] for f in files if Path(f["name"]).suffix.lower() in (".blend", ".zip", ".obj", ".glb", ".gltf", ".fbx")), None)
+
                 if not primary:
+
                     self._send_json({"ok": False, "error": "Can file .blend / .zip / .obj / .glb / .fbx"}, 400)
+
                     return
+
                 folder_name = re.sub(r"[^a-zA-Z0-9_-]", "_", Path(primary).stem) or "roblox_asset"
+
                 target_dir = ASSETS_DIR / folder_name
+
                 target_dir.mkdir(parents=True, exist_ok=True)
+
                 saved, primary_path, mtl_url, primary_url = [], None, None, None
+
                 primary_ext = Path(primary).suffix.lower()
+
                 for f in files:
+
                     fname = safe_name(f["name"])
+
                     out_file = target_dir / fname
+
                     out_file.write_bytes(base64.b64decode(f["data_b64"]))
+
                     rel_url = f"/assets/{folder_name}/{fname}"
+
                     saved.append(fname)
+
                     if f["name"] == primary:
+
                         primary_path, primary_url = str(out_file), rel_url
+
                     if Path(fname).suffix.lower() == ".mtl":
+
                         mtl_url = rel_url
+
                 if primary_ext == ".zip" and primary_path:
+
                     with zipfile.ZipFile(primary_path, "r") as zf:
+
                         zf.extractall(target_dir)
+
                     for cand in sorted(target_dir.rglob("*")):
+
                         if cand.is_file() and cand.suffix.lower() in (".blend", ".glb", ".obj", ".fbx"):
+
                             primary_path = str(cand); primary_ext = cand.suffix.lower()
+
                             primary_url = f"/assets/{folder_name}/{cand.relative_to(target_dir).as_posix()}"
+
                             primary = cand.name; break
+
                 preview_glb_url = None
+
                 if primary_ext == ".blend" and primary_path:
+
                     glb_file = convert_blend_to_glb(Path(primary_path))
+
                     if glb_file and glb_file.exists():
+
                         preview_glb_url = f"/assets/{folder_name}/{glb_file.relative_to(target_dir).as_posix()}"
+
                 self._send_json({
+
                     "ok": True, "folder": folder_name, "primary_name": safe_name(primary),
+
                     "primary_ext": primary_ext, "primary_path": primary_path, "primary_url": primary_url,
+
                     "preview_glb_url": preview_glb_url, "mtl_url": mtl_url, "base_url": f"/assets/{folder_name}/", "saved_files": saved,
+
                 })
+
             except Exception as exc:
+
                 self._send_json({"ok": False, "error": str(exc)}, 400)
+
             return
+
+
 
         if self.path == "/api/export_postprocess_package":
+
             try:
+
                 payload = json.loads(raw.decode("utf-8"))
+
                 pkg_name = safe_name(payload.get("package_name") or payload.get("scene") or "hau_ky").replace(".json", "")
+
                 if not pkg_name:
+
                     pkg_name = "hau_ky"
+
                 pkg_dir = PP_ROOT_DIR / pkg_name
+
                 img_dir = pkg_dir / "images"
+
                 img_dir.mkdir(parents=True, exist_ok=True)
+
                 for old in img_dir.glob("*.png"):
+
                     old.unlink(missing_ok=True)
+
                 saved_imgs = []
+
                 for idx, snap in enumerate(payload.get("snapshots", []), start=1):
+
                     b64 = snap.get("image_b64", "")
+
                     if "," in b64:
+
                         b64 = b64.split(",", 1)[1]
+
                     img_path = img_dir / f"snap_{idx:02d}_t{snap.get('t', 0):.2f}s.png"
+
                     img_path.write_bytes(base64.b64decode(b64))
+
                     saved_imgs.append({"t": snap.get("t", 0), "file": str(img_path), "reason": snap.get("reason", "")})
+
                 pkg_doc = {
+
                     "package_name": pkg_name,
+
                     "scene": payload.get("scene", "unknown"),
+
                     "range": payload.get("range", {}),
+
                     "flagged_frames": payload.get("flagged_frames", []),
+
                     "keyframes": payload.get("keyframes", []),
+
                     "snapshot_files": saved_imgs,
+
                 }
+
                 named_path = pkg_dir / "package.json"
+
                 named_path.write_text(json.dumps(pkg_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
                 self._send_json({"ok": True, "package_name": pkg_name, "pkg_path": str(named_path), "snapshots": len(saved_imgs), "flagged": len(pkg_doc["flagged_frames"])})
+
             except Exception as exc:
+
                 self._send_json({"ok": False, "error": str(exc)}, 400)
+
             return
 
+
+
         if self.path == "/api/open_in_blender":
+
             try:
+
                 payload = json.loads(raw.decode("utf-8"))
+
                 BLENDER_OUT_DIR.mkdir(parents=True, exist_ok=True)
+
                 out_py = BLENDER_OUT_DIR / "last_cinema_scene.py"
+
                 out_blend = BLENDER_OUT_DIR / "last_cinema_scene.blend"
+
                 script_text = payload.get("script", "")
+
                 save_footer = f"\nimport bpy\nbpy.ops.wm.save_as_mainfile(filepath=r'{out_blend}')\n"
+
                 out_py.write_text(script_text + save_footer, encoding="utf-8")
+
                 if not BLENDER_LAUNCHER.exists():
+
                     self._send_json({"ok": False, "error": "Khong tim thay blender-launcher.exe"}, 404)
+
                     return
+
                 if out_blend.exists():
+
                     out_blend.unlink(missing_ok=True)
+
                 # Step 1: Build exact .blend file reliably in headless Blender 5.3 (~2-3s)
+
                 subprocess.Popen(
+
                     [str(BLENDER_LAUNCHER), "-b", "-P", str(out_py)],
+
                     stdout=subprocess.DEVNULL,
+
                     stderr=subprocess.DEVNULL,
+
                 )
+
                 ready = False
+
                 for _ in range(40):
+
                     if out_blend.exists() and out_blend.stat().st_size > 10000:
+
                         time.sleep(0.35)
+
                         ready = True
+
                         break
+
                     time.sleep(0.25)
+
                 # Step 2: Open the .blend via Windows ShellExecute (same as double-clicking in Explorer!)
+
                 if ready:
+
                     os.startfile(str(out_blend))
+
                     self._send_json({"ok": True, "blend_path": str(out_blend), "script_path": str(out_py)})
+
                 else:
+
                     # Fallback direct GUI launch via cmd start
+
                     subprocess.Popen(
+
                         ["cmd", "/c", "start", "", str(BLENDER_LAUNCHER), "--python", str(out_py)],
+
                         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
+
                     )
+
                     self._send_json({"ok": True, "script_path": str(out_py)})
+
             except Exception as exc:
+
                 self._send_json({"ok": False, "error": str(exc)}, 500)
+
             return
+
+
 
         self.send_error(404)
 
+
+
     def _send_json(self, obj, code=200):
+
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+
         self.send_response(code)
+
         self.send_header("Content-Type", "application/json; charset=utf-8")
+
         self.send_header("Content-Length", str(len(body)))
+
         self.end_headers()
+
         self.wfile.write(body)
 
 
+
+
+
 if __name__ == "__main__":
+
     os.chdir(BASE_DIR)
+    threading.Thread(target=_preload_bg, daemon=True).start()
+
     server = ThreadingHTTPServer(("127.0.0.1", 8765), MocapBridgeHandler)
+
     print("Roblox Cinema Mocap Studio v6.0 (RTX 3050 GPU DirectML · Fast Action) running at http://localhost:8765")
+
     server.serve_forever()
+
