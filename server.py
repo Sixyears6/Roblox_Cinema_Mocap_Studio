@@ -184,41 +184,142 @@ JOBS_LOCK = threading.Lock()
 
 
 
-def pick_best_dml_device():
+def list_dxgi_adapters():
 
-    """Prefer discrete NVIDIA/AMD GPU over integrated Intel UHD."""
+    """Danh sách card theo đúng thứ tự DXGI EnumAdapters1.
+
+    DirectML (device_id) và OpenCV (CAP_PROP_HW_DEVICE) đánh số card theo thứ tự này. Thứ tự của
+    Win32_VideoController thì khác: Windows đưa card "High performance" của app lên đầu danh sách DXGI,
+    và card màn hình ảo (Parsec, Remote Desktop...) làm lệch số, nên không được dùng số từ WMI.
+    Trả về [(index, tên, VRAM riêng (byte), là card phần mềm)].
+    """
+
+    import ctypes
+
+    from ctypes import wintypes
+
+    class _GUID(ctypes.Structure):
+
+        _fields_ = [("d1", ctypes.c_uint32), ("d2", ctypes.c_uint16), ("d3", ctypes.c_uint16), ("d4", ctypes.c_ubyte * 8)]
+
+    class _AdapterDesc1(ctypes.Structure):
+
+        _fields_ = [
+
+            ("Description", ctypes.c_wchar * 128),
+
+            ("VendorId", ctypes.c_uint), ("DeviceId", ctypes.c_uint), ("SubSysId", ctypes.c_uint), ("Revision", ctypes.c_uint),
+
+            ("DedicatedVideoMemory", ctypes.c_size_t), ("DedicatedSystemMemory", ctypes.c_size_t), ("SharedSystemMemory", ctypes.c_size_t),
+
+            ("LuidLow", wintypes.DWORD), ("LuidHigh", wintypes.LONG),
+
+            ("Flags", ctypes.c_uint),
+
+        ]
+
+    def _vcall(obj, index, *argtypes):
+
+        vtbl = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+
+        return ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *argtypes)(vtbl[index])
+
+    iid_factory1 = _GUID(0x770AAE78, 0xF26F, 0x4DBA, (ctypes.c_ubyte * 8)(0xA8, 0x29, 0x25, 0x3C, 0x83, 0xD1, 0xB3, 0x87))
+
+    factory = ctypes.c_void_p()
+
+    hr = ctypes.windll.dxgi.CreateDXGIFactory1(ctypes.byref(iid_factory1), ctypes.byref(factory))
+
+    if hr != 0:
+
+        raise OSError(f"CreateDXGIFactory1 failed: 0x{hr & 0xFFFFFFFF:08X}")
+
+    adapters = []
 
     try:
 
-        out = subprocess.check_output(
+        idx = 0
 
-            ["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_VideoController).Name"],
+        while True:
 
-            text=True,
+            adapter = ctypes.c_void_p()
 
-            timeout=5,
+            # IDXGIFactory1::EnumAdapters1 (vtable 12); hết card thì trả DXGI_ERROR_NOT_FOUND.
+            if _vcall(factory, 12, ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p))(factory, idx, ctypes.byref(adapter)) != 0:
 
-        )
+                break
 
-        names = [l.strip() for l in out.splitlines() if l.strip()]
+            try:
 
-        for idx, name in enumerate(names):
+                desc = _AdapterDesc1()
 
-            u = name.upper()
+                # IDXGIAdapter1::GetDesc1 (vtable 10)
+                if _vcall(adapter, 10, ctypes.POINTER(_AdapterDesc1))(adapter, ctypes.byref(desc)) == 0:
 
-            if "NVIDIA" in u or "RTX" in u or "GTX" in u or "RADEON RX" in u:
+                    adapters.append((idx, desc.Description, int(desc.DedicatedVideoMemory), bool(desc.Flags & 2)))
 
-                return idx, name
+            finally:
 
-        if names:
+                _vcall(adapter, 2)(adapter)  # Release
 
-            return 0, names[0]
+            idx += 1
 
-    except Exception:
+    finally:
 
-        pass
+        _vcall(factory, 2)(factory)  # Release
 
-    return 0, "DirectML GPU"
+    return adapters
+
+
+
+_GPU_PICK = None
+
+_GPU_PICK_LOCK = threading.Lock()
+
+
+
+def pick_best_dml_device():
+
+    """Chọn card rời: card phần cứng có nhiều VRAM riêng nhất, đánh số theo DXGI như DirectML."""
+
+    global _GPU_PICK
+
+    with _GPU_PICK_LOCK:
+
+        if _GPU_PICK is not None:
+
+            return _GPU_PICK
+
+        try:
+
+            adapters = list_dxgi_adapters()
+
+        except Exception as exc:
+
+            print(f"[GPU] Khong doc duoc danh sach card DXGI: {exc}")
+
+            adapters = []
+
+        for idx, name, vram, is_sw in adapters:
+
+            print(f"[GPU] DXGI #{idx}: {name} | VRAM rieng {vram // (1024 * 1024)} MB{' | phan mem' if is_sw else ''}")
+
+        # Card tích hợp chỉ có ~128 MB VRAM riêng, card rời có hàng GB; card ảo / phần mềm thường là 0.
+        hardware = [a for a in adapters if not a[3]]
+
+        if hardware:
+
+            best = max(hardware, key=lambda a: a[2])
+
+            _GPU_PICK = (best[0], best[1])
+
+        else:
+
+            _GPU_PICK = (0, "DirectML GPU")
+
+        print(f"[GPU] Dung card DXGI #{_GPU_PICK[0]}: {_GPU_PICK[1]}")
+
+        return _GPU_PICK
 
 
 

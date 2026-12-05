@@ -43,6 +43,7 @@ const el = {
   videoMetaBadge: document.getElementById('videoMetaBadge'),
 
   formatBadge: document.getElementById('formatBadge'),
+  gpuBadge: document.getElementById('gpuBadge'),
 
   refVideo: document.getElementById('refVideo'),
 
@@ -374,7 +375,9 @@ camera.position.set(1.35, 2.05, 4.35);
 
 
 
-const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+// Xin card mạnh. Trên Windows, Chrome/Edge thường bỏ qua yêu cầu này và dùng card Windows gán cho trình duyệt,
+// nên bên dưới còn kiểm tra card thật và cảnh báo nếu là card tích hợp.
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
 
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 
@@ -387,6 +390,45 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
 
 el.threeContainer.appendChild(renderer.domElement);
+
+function describeRenderGpu(gl) {
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const raw = String(gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || '');
+  // "ANGLE (Intel, Intel(R) UHD Graphics (0x00009BC4) Direct3D11 vs_5_0 ps_5_0, D3D11)" -> "Intel(R) UHD Graphics"
+  let name = raw;
+  const angle = raw.match(/^ANGLE \((.*)\)$/);
+  if (angle) {
+    const parts = angle[1].split(', ');
+    name = parts.length >= 2 ? parts[1] : parts[0];
+  }
+  name = name.replace(/\s*\(0x[0-9a-f]+\).*$/i, '').replace(/\s+(Direct3D|OpenGL|Vulkan|Metal).*$/i, '').trim() || 'không rõ';
+  const software = /swiftshader|llvmpipe|basic render|software/i.test(raw);
+  const intelIntegrated = /intel/i.test(raw) && !/\barc\b/i.test(raw);
+  const amdIntegrated = /radeon\(tm\) graphics|radeon graphics|vega \d+ graphics/i.test(raw);
+  return { raw, name, software, integrated: !software && (intelIntegrated || amdIntegrated) };
+}
+
+const RENDER_GPU = (() => {
+  try { return describeRenderGpu(renderer.getContext()); } catch { return null; }
+})();
+
+if (RENDER_GPU && el.gpuBadge) {
+  const fixHint = 'Vào Windows Settings → System → Display → Graphics, thêm Chrome/Edge, chọn High performance, rồi tắt hẳn và mở lại trình duyệt.';
+  el.gpuBadge.textContent = `GPU 3D: ${RENDER_GPU.name}`;
+  el.gpuBadge.title = `Card đang vẽ khung 3D: ${RENDER_GPU.raw}`;
+  if (RENDER_GPU.software) {
+    el.gpuBadge.textContent += ' · phần mềm';
+    el.gpuBadge.classList.add('warn');
+    el.gpuBadge.title += '\nTrình duyệt đang vẽ 3D bằng CPU (rất chậm). Bật "Use graphics acceleration" trong cài đặt trình duyệt.';
+  } else if (RENDER_GPU.integrated) {
+    el.gpuBadge.textContent += ' · tích hợp';
+    el.gpuBadge.classList.add('warn');
+    el.gpuBadge.title += `\nKhung 3D đang chạy card tích hợp nên chậm. ${fixHint}\n(Quét AI chạy trên server, không bị ảnh hưởng.)`;
+  } else {
+    el.gpuBadge.classList.add('active');
+  }
+  console.info('[GPU] Khung 3D dang ve bang:', RENDER_GPU.raw);
+}
 
 
 
