@@ -12,13 +12,17 @@ import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
 
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
-import {
+// MediaPipe (pose trên trình duyệt) tải lúc cần: mất mạng thì chỉ phần này lỗi,
+// còn studio (Three.js đã đóng gói sẵn trong vendor/) và quét GPU trên server vẫn chạy.
+let mediaPipeVisionPromise = null;
 
-  FilesetResolver,
-
-  PoseLandmarker,
-
-} from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm';
+function loadMediaPipeVision() {
+  if (!mediaPipeVisionPromise) {
+    mediaPipeVisionPromise = import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm')
+      .catch((err) => { mediaPipeVisionPromise = null; throw err; });
+  }
+  return mediaPipeVisionPromise;
+}
 
 
 
@@ -945,6 +949,8 @@ async function initPoseAI(maxPoses = 4) {
     el.aiDot.classList.remove('ready', 'error');
 
     el.aiStatusText.textContent = `Đang khởi tạo Multi-Pose (${maxPoses} người · GPU RTX)...`;
+
+    const { FilesetResolver, PoseLandmarker } = await loadMediaPipeVision();
 
     if (!visionFileset) {
 
@@ -3321,6 +3327,18 @@ function attachRealAssetToAllActors(sourceObj, flipFront = false) {
 
 
 
+// Gửi nguyên file video lên server (không base64): nhẹ RAM hơn nhiều với video dài.
+async function startAnalyzeJob(file, opts) {
+  const qs = new URLSearchParams({ filename: file.name });
+  for (const [k, v] of Object.entries(opts)) qs.set(k, String(v));
+  const res = await fetch(`/api/analyze_start?${qs}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: file,
+  });
+  return res.json();
+}
+
 function fileToBase64(file) {
 
   return new Promise((resolve, reject) => {
@@ -3627,43 +3645,27 @@ async function runRtmw3dServerScan() {
 
   try {
 
-    const b64 = await fileToBase64(currentMediaFile);
-
     el.progressFill.style.width = '12%';
 
-    const startRes = await fetch('/api/analyze_start', {
+    const startOut = await startAnalyzeJob(currentMediaFile, {
 
-      method: 'POST',
+      max_actors: parseInt(el.selMaxActors.value, 10) || 4,
 
-      headers: { 'Content-Type': 'application/json' },
+      target_fps: targetFps,
 
-      body: JSON.stringify({
+      max_frames: 0,
 
-        filename: currentMediaFile.name,
+      start_sec: startSec,
 
-        data_b64: b64,
+      end_sec: endSec,
 
-        max_actors: parseInt(el.selMaxActors.value, 10) || 4,
+      fast_track: true,
 
-        target_fps: targetFps,
+      use_rsi: el.chkRsi ? el.chkRsi.checked : true,
 
-        max_frames: 0,
-
-        start_sec: startSec,
-
-        end_sec: endSec,
-
-        fast_track: true,
-
-        use_rsi: el.chkRsi ? el.chkRsi.checked : true,
-
-        use_depth: el.chkDepth ? el.chkDepth.checked : true,
-
-      }),
+      use_depth: el.chkDepth ? el.chkDepth.checked : true,
 
     });
-
-    const startOut = await startRes.json();
 
     if (!startOut.ok || !startOut.job_id) {
 
@@ -7695,51 +7697,25 @@ let batchLearnAborted = false;
 
 async function runSingleLearnClip(file) {
 
-  const b64 = await new Promise((resolve, reject) => {
+  const sJson = await startAnalyzeJob(file, {
 
-    const rd = new FileReader();
+    max_actors: parseInt(el.selMaxActors?.value || '2', 10) || 2,
 
-    rd.onload = () => resolve(rd.result);
+    target_fps: 15,
 
-    rd.onerror = reject;
+    max_frames: 150,
 
-    rd.readAsDataURL(file);
+    start_sec: 0,
 
-  });
+    end_sec: 0,
 
-  const startRes = await fetch('/api/analyze_start', {
+    fast_track: true,
 
-    method: 'POST',
+    use_rsi: true,
 
-    headers: { 'Content-Type': 'application/json' },
-
-    body: JSON.stringify({
-
-      filename: file.name,
-
-      data_b64: b64,
-
-      max_actors: parseInt(el.selMaxActors?.value || '2', 10) || 2,
-
-      target_fps: 15,
-
-      max_frames: 150,
-
-      start_sec: 0,
-
-      end_sec: 0,
-
-      fast_track: true,
-
-      use_rsi: true,
-
-      use_depth: true,
-
-    }),
+    use_depth: true,
 
   });
-
-  const sJson = await startRes.json();
 
   if (!sJson.ok) throw new Error(sJson.error || 'Analyze start failed');
 

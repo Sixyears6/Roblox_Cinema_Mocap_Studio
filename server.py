@@ -8,6 +8,8 @@ import os
 
 import re
 
+import shutil
+
 import subprocess
 
 import tempfile
@@ -79,7 +81,64 @@ RSI_MEMORY_FILE = AI_MEM_DIR / "rsi_memory.json"
 
 EXPORT_HELPER = BASE_DIR / "export_blend_to_glb.py"
 
-BLENDER_LAUNCHER = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WindowsApps" / "blender-launcher.exe"
+def find_blender() -> Path:
+
+    """Tìm Blender: biến BLENDER_PATH, bản Microsoft Store, PATH, rồi Program Files / Steam."""
+
+    store_launcher = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WindowsApps" / "blender-launcher.exe"
+
+    candidates = []
+
+    env_path = os.environ.get("BLENDER_PATH", "").strip().strip('"')
+
+    if env_path:
+
+        candidates.append(Path(env_path))
+
+    candidates.append(store_launcher)
+
+    on_path = shutil.which("blender")
+
+    if on_path:
+
+        candidates.append(Path(on_path))
+
+    for root_var in ("ProgramFiles", "ProgramFiles(x86)"):
+
+        root = os.environ.get(root_var)
+
+        if not root:
+
+            continue
+
+        # Blender Foundation\Blender 4.2, Blender 5.3 ... -> ưu tiên bản mới nhất.
+        installs = sorted(
+
+            (Path(root) / "Blender Foundation").glob("Blender*/blender.exe"),
+
+            key=lambda exe: [int(n) for n in re.findall(r"\d+", exe.parent.name)],
+
+            reverse=True,
+
+        )
+
+        candidates.extend(installs)
+
+        candidates.append(Path(root) / "Steam" / "steamapps" / "common" / "Blender" / "blender.exe")
+
+    for cand in candidates:
+
+        if cand.is_file():
+
+            return cand
+
+    return store_launcher
+
+
+
+
+
+BLENDER_LAUNCHER = find_blender()
 
 
 
@@ -418,6 +477,20 @@ def _preload_bg():
 
 
 
+
+
+
+
+
+def _as_flag(value) -> bool:
+
+    """Bool từ JSON (true/false) hoặc query string ("true"/"false")."""
+
+    if isinstance(value, str):
+
+        return value.strip().lower() in ("1", "true", "yes", "on")
+
+    return bool(value)
 
 
 
@@ -1420,12 +1493,13 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
 
                 return True
 
-            # Chỉ nhận JSON: form HTML hay text/plain từ trang khác không lọt qua được.
+            # Chỉ nhận JSON hoặc file nhị phân: hai kiểu này buộc trình duyệt gửi preflight (bị chặn ở trên),
+            # nên form HTML hay text/plain từ trang khác không lọt qua được.
             ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
 
-            if ctype != "application/json":
+            if ctype not in ("application/json", "application/octet-stream"):
 
-                self.send_error(415, "Content-Type must be application/json")
+                self.send_error(415, "Content-Type must be application/json or application/octet-stream")
 
                 return True
 
@@ -1724,21 +1798,36 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
 
 
 
-        if self.path == "/api/analyze_start":
+        post_url = urllib.parse.urlparse(self.path)
+
+        if post_url.path == "/api/analyze_start":
 
             try:
 
-                payload = json.loads(raw.decode("utf-8"))
+                ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
 
-                fname = payload.get("filename", "clip.mp4")
+                if ctype == "application/octet-stream":
 
-                b64 = payload.get("data_b64", "")
+                    # Body là nguyên file video, tham số nằm trên query string: không phình base64.
+                    payload = {k: v[-1] for k, v in urllib.parse.parse_qs(post_url.query).items()}
 
-                if "," in b64:
+                    raw_bytes = raw
 
-                    b64 = b64.split(",", 1)[1]
+                else:
 
-                raw_bytes = base64.b64decode(b64)
+                    payload = json.loads(raw.decode("utf-8"))
+
+                    b64 = payload.get("data_b64", "")
+
+                    if "," in b64:
+
+                        b64 = b64.split(",", 1)[1]
+
+                    raw_bytes = base64.b64decode(b64)
+
+                del raw
+
+                fname = payload.get("filename") or "clip.mp4"
 
                 max_actors = int(payload.get("max_actors", 4))
 
@@ -1750,11 +1839,11 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
 
                 end_sec = float(payload.get("end_sec", 0.0))
 
-                fast_track = bool(payload.get("fast_track", True))
+                fast_track = _as_flag(payload.get("fast_track", True))
 
-                use_rsi = bool(payload.get("use_rsi", True))
+                use_rsi = _as_flag(payload.get("use_rsi", True))
 
-                use_depth = bool(payload.get("use_depth", True))
+                use_depth = _as_flag(payload.get("use_depth", True))
 
 
 
@@ -2218,7 +2307,7 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
 
                 if not BLENDER_LAUNCHER.exists():
 
-                    self._send_json({"ok": False, "error": "Khong tim thay blender-launcher.exe"}, 404)
+                    self._send_json({"ok": False, "error": "Khong tim thay Blender. Cai Blender hoac dat bien moi truong BLENDER_PATH tro toi blender.exe roi chay lai studio."}, 404)
 
                     return
 
@@ -2310,6 +2399,8 @@ if __name__ == "__main__":
     threading.Thread(target=_preload_bg, daemon=True).start()
 
     server = ThreadingHTTPServer(("127.0.0.1", 8765), MocapBridgeHandler)
+
+    print(f"[Blender] {BLENDER_LAUNCHER if BLENDER_LAUNCHER.is_file() else 'khong tim thay (dat BLENDER_PATH neu can)'}")
 
     print("Roblox Cinema Mocap Studio v6.0 (RTX 3050 GPU DirectML · Fast Action) running at http://localhost:8765")
 
