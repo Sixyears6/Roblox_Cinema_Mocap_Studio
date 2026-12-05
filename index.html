@@ -619,6 +619,32 @@
       font-variant-numeric: tabular-nums;
     }
     #ppFlagList button:hover { background: var(--bg-input-hover) !important; }
+    .pp-fix-row { display: flex; flex-direction: column; gap: 4px; }
+    #ppFixSelect { width: 100%; }
+    #ppFixCaption {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      line-height: 1.35;
+      color: var(--text-muted);
+      word-break: break-all;
+    }
+    #ppAiStatus {
+      margin-top: 2px;
+      padding: 7px 8px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border-soft);
+      background: var(--bg-input);
+      color: var(--text-main);
+      font-size: 11px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    #ppAiStatus.ok { border-color: var(--ok); background: rgba(95, 191, 106, 0.14); }
+    #ppAiStatus.warn { border-color: var(--warn); background: var(--warn-bg); }
+    #ppAiStatus.err { border-color: var(--danger); background: rgba(240, 100, 108, 0.14); }
+    #ppAiStatus.busy { border-color: var(--accent); background: var(--accent-bg); }
+    #ppAiStatus.info { border-color: var(--accent); background: var(--accent-bg); }
 
     .progress-bar { width: 90px; height: 4px; background: var(--bg-input); border-radius: 2px; overflow: hidden; flex-shrink: 0; }
     .progress-fill { width: 0%; height: 100%; background: var(--accent); transition: width 0.12s ease; }
@@ -782,7 +808,7 @@
               </div>
 
               <div class="vp-hud">
-                <span>Thân <strong id="mTorso">0°</strong></span>
+                <span title="Góc nghiêng thân / góc xoay thân">Thân <strong id="mTorso">0°/0°</strong></span>
                 <span>Tay <strong id="mArms">0° / 0°</strong></span>
                 <span>Cam <strong id="mCam">0.0 / 50mm</strong></span>
               </div>
@@ -930,7 +956,7 @@
                     <div class="progress-fill" id="batchLearnBar"></div>
                   </div>
                   <div id="batchLearnStatus" class="mono" style="font-size:10.5px;color:var(--text-muted);line-height:1.4;">
-                    Cắt video bằng Scene Splitter rồi chọn nhiều clip ngắn để AI học tuần tự từng clip (không giật máy).
+                    Card 4 GB dễ đơ nếu học dồn. Mỗi clip chỉ vài giây, nghỉ giữa clip. Bấm Dừng để cắt GPU.
                   </div>
                 </div>
               </details>
@@ -988,15 +1014,17 @@
                 <div class="sub-content">
                   <input type="text" id="ppPkgName" placeholder="Tên gói (vd: dance2)" style="width:100%;" aria-label="Tên gói hậu kỳ" />
                   <div class="grid-2">
-                    <button id="btnAuditFrames" type="button" disabled>Quét lỗi</button>
-                    <button id="btnExportPostPkg" type="button" class="ochre" disabled>Gửi gói AI</button>
+                    <button id="btnAuditFrames" type="button" disabled title="Kiểm tra tay xuyên thân và giật tay/chân trên các khung đã quét. Kết quả hiện ngay bên dưới.">Quét lỗi</button>
+                    <button id="btnExportPostPkg" type="button" class="ochre" disabled title="Lưu ảnh và keyframe vào workspace_data/03_postprocess để AI viết bản sửa.">Gửi gói AI</button>
                   </div>
-                  <div class="prop-row">
-                    <select id="ppFixSelect" style="flex:1;min-width:0;" aria-label="Bản sửa AI">
+                  <div class="pp-fix-row">
+                    <select id="ppFixSelect" aria-label="Bản sửa AI" title="Chọn file fixes.json. Chọn file chưa áp sửa — phải bấm Nạp sửa AI.">
                       <option value="">(Chưa có bản sửa)</option>
                     </select>
-                    <button id="btnApplyAiFixes" type="button" class="primary" disabled>Nạp sửa AI</button>
+                    <div id="ppFixCaption">Chưa chọn file. Bản sửa nằm trong workspace_data/03_postprocess/&lt;tên gói&gt;/fixes.json</div>
+                    <button id="btnApplyAiFixes" type="button" class="primary" disabled title="Áp file đang chọn vào mocap. Chưa bấm thì cảnh chưa đổi.">Nạp sửa AI</button>
                   </div>
+                  <div id="ppAiStatus" role="status" aria-live="polite">Chưa thao tác. Bấm Quét lỗi, Gửi gói AI, hoặc chọn file rồi Nạp sửa AI — kết quả hiện ở đây, không chỉ ở thanh dưới.</div>
                   <div id="ppFlagList">Bấm "Quét lỗi" để kiểm tra tay/chân.</div>
                 </div>
               </details>

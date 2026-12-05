@@ -766,7 +766,7 @@ function createR15Actor(slotIndex) {
 
   const leftUpperArm = new THREE.Group();
 
-  leftUpperArm.position.set(0.62, 0.58, 0);
+  leftUpperArm.position.set(0.41, 0.46, 0);
 
   const mLUA = makeRobloxLimb(0.40, 0.42, 0.41, COL_SKIN, -0.20, 0.045);
 
@@ -792,7 +792,7 @@ function createR15Actor(slotIndex) {
 
   const rightUpperArm = new THREE.Group();
 
-  rightUpperArm.position.set(-0.62, 0.58, 0);
+  rightUpperArm.position.set(-0.41, 0.46, 0);
 
   const mRUA = makeRobloxLimb(0.40, 0.42, 0.41, COL_SKIN, -0.20, 0.045);
 
@@ -1212,11 +1212,11 @@ function clampTorsoGuard(q) {
 
   const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
 
-  e.x = clamp(e.x, -1.25, 1.30);
+  // Pitch must reach a crawl / downward-dog (~110°). The old ±72° rail left the torso upright.
+  e.x = clamp(e.x, -2.15, 2.15);
 
   // Allow full 360° body yaw/turn without locking shoulders at 83°!
-
-  e.z = clamp(e.z, -1.05, 1.05);
+  e.z = clamp(e.z, -1.45, 1.45);
 
   return new THREE.Quaternion().setFromEuler(e);
 
@@ -1250,87 +1250,111 @@ function clampHeadGuard(q) {
 
 // ============================================================
 
-function solveFlexChain(pA, pB, pC, parentWorldQuat, isKnee = false, hasLower = true) {
-
-  const invParent = parentWorldQuat.clone().invert();
-
-  const vU_world = new THREE.Vector3().subVectors(pB, pA);
-
-  if (vU_world.lengthSq() < 1e-6) return { qUpper: ID_QUAT.clone(), qLower: ID_QUAT.clone(), bendRad: 0 };
-
-
-
-  const vU_local = vU_world.clone().normalize().applyQuaternion(invParent).normalize();
-
-  // Prevent 180° antipodal singularity when raising arm straight overhead (+Y = -DOWN_VEC)
-
-  if (DOWN_VEC.dot(vU_local) < -0.96) {
-
-    vU_local.y = 0.96;
-
-    if (Math.hypot(vU_local.x, vU_local.z) < 0.08) vU_local.z = 0.28;
-
-    vU_local.normalize();
-
-  }
-
-  const qUpper = new THREE.Quaternion().setFromUnitVectors(DOWN_VEC, vU_local);
-
-  if (!hasLower) return { qUpper, qLower: ID_QUAT.clone(), bendRad: 0 };
-
-
-
-  const vL_world = new THREE.Vector3().subVectors(pC, pB);
-
-  if (vL_world.lengthSq() < 1e-6) return { qUpper, qLower: ID_QUAT.clone(), bendRad: 0 };
-
-
-
-  // Transform forearm/shin 3D direction directly into UpperLimb's exact 3D world frame!
-
-  const qUpperWorld = parentWorldQuat.clone().multiply(qUpper);
-
-  const vL_inUpper = vL_world.clone().normalize().applyQuaternion(qUpperWorld.invert()).normalize();
-
-
-
-  // Anatomical knee guard: shins cannot hyperextend forward (+Z in local thigh frame) past 8°
-
-  if (isKnee && vL_inUpper.z > 0.14) {
-
-    vL_inUpper.z = 0.14;
-
-    vL_inUpper.normalize();
-
-  }
-
-
-
-  const cosBend = clamp(DOWN_VEC.dot(vL_inUpper), -0.96, 1.0); // cap max fold at ~164° so no 180° singularity
-
-  const bendRad = Math.acos(cosBend);
-
-  if (DOWN_VEC.dot(vL_inUpper) < -0.96) {
-
-    // Prevent 180° fold-back singularity
-
-    vL_inUpper.y = -0.96;
-
-    if (Math.hypot(vL_inUpper.x, vL_inUpper.z) < 1e-4) vL_inUpper.z = isKnee ? -0.28 : 0.28;
-
-    vL_inUpper.normalize();
-
-  }
-
-
-
-  const qLower = new THREE.Quaternion().setFromUnitVectors(DOWN_VEC, vL_inUpper);
-
-  return { qUpper, qLower, bendRad };
-
+function matchArmHeight(q, lm2d, sh, el) {
+  const vis = (i) => lm2d?.[i]?.visibility ?? 0;
+  if (!lm2d || vis(sh) < 0.4 || vis(el) < 0.4) return q;
+  const dx = lm2d[el].x - lm2d[sh].x;
+  const dy = lm2d[el].y - lm2d[sh].y;
+  const len = Math.hypot(dx, dy);
+  if (len < 0.012) return q;
+  // Vai là gốc. Cánh tay đi từ vai tới khuỷu trên hình, không lấy điểm vai làm đầu cánh tay.
+  const dir = new THREE.Vector3(-dx / len, -dy / len, 0.16);
+  return boneQuatDown(dir.normalize(), new THREE.Vector3(0, 0, 1));
 }
 
+function unswapLimb(shoulder, elbow, wrist) {
+  const body = new THREE.Vector3(0, 0.15, 0);
+  let a = shoulder, b = elbow, c = wrist;
+  if (b.distanceTo(body) + 0.04 < a.distanceTo(body)) {
+    const tmp = a; a = b; b = tmp;
+  }
+  if (c && b.distanceTo(a) > c.distanceTo(a) && c.distanceTo(b) < b.distanceTo(a) * 0.65) {
+    const tmp = b; b = c; c = tmp;
+  }
+  return [a, b, c];
+}
 
+function calmTorsoIfVideoUpright(q, lm2d) {
+  const vis = (i) => lm2d?.[i]?.visibility ?? 0;
+  if (!lm2d || vis(11) < 0.4 || vis(12) < 0.4 || vis(23) < 0.4 || vis(24) < 0.4) return q;
+  const shoulderY = (lm2d[11].y + lm2d[12].y) * 0.5;
+  const hipY = (lm2d[23].y + lm2d[24].y) * 0.5;
+  if (hipY - shoulderY < 0.14) return q;
+  const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
+  if (Math.abs(e.z) < 0.65 && Math.abs(e.x) < 0.85) return q;
+  e.z = clamp(e.z, -0.4, 0.4);
+  e.x = clamp(e.x, -0.5, 0.65);
+  return new THREE.Quaternion().setFromEuler(e);
+}
+
+function boneQuatDown(dir, frontHint) {
+  const bone = dir.clone().normalize();
+  const front = (frontHint || new THREE.Vector3(0, 0, 1)).clone();
+  front.addScaledVector(bone, -front.dot(bone));
+  if (front.lengthSq() < 1e-8) front.set(0, 0, 1);
+  front.normalize();
+  const yAxis = bone.clone().negate();
+  const xAxis = new THREE.Vector3().crossVectors(yAxis, front);
+  if (xAxis.lengthSq() < 1e-8) xAxis.set(1, 0, 0);
+  xAxis.normalize();
+  const zAxis = new THREE.Vector3().crossVectors(xAxis, yAxis).normalize();
+  return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis));
+}
+
+function rebuildMidJoint(pA, pB, pC, isKnee) {
+  const upper = pA.distanceTo(pB);
+  const lower = pB.distanceTo(pC);
+  const span = pA.distanceTo(pC);
+  const ratio = upper / Math.max(lower, 1e-4);
+  const stretched = ratio < 0.42 || ratio > 2.35 || upper < 1e-3 || lower < 1e-3 || span < 1e-3;
+  if (!stretched) return pB.clone();
+  const mid = pA.clone().lerp(pC, 0.52);
+  const along = new THREE.Vector3().subVectors(pC, pA);
+  const alongN = along.lengthSq() > 1e-8 ? along.normalize() : new THREE.Vector3(0, -1, 0);
+  const pole = isKnee ? new THREE.Vector3(0, 0, -1) : new THREE.Vector3(0, -0.65, 0.75);
+  const bend = pole.clone().addScaledVector(alongN, -pole.dot(alongN));
+  if (bend.lengthSq() < 1e-8) bend.set(0, 0, isKnee ? -1 : 1);
+  bend.normalize().multiplyScalar(Math.max(span, 0.2) * (isKnee ? 0.22 : 0.16));
+  return mid.add(bend);
+}
+
+function solveFlexChain(pA, pB, pC, parentWorldQuat, isKnee = false, hasLower = true) {
+  const invParent = parentWorldQuat.clone().invert();
+  const elbow = hasLower ? rebuildMidJoint(pA, pB, pC, isKnee) : pB;
+  const vU_world = new THREE.Vector3().subVectors(elbow, pA);
+  if (vU_world.lengthSq() < 1e-6) return { qUpper: ID_QUAT.clone(), qLower: ID_QUAT.clone(), bendRad: 0 };
+
+  const vU_local = vU_world.clone().normalize().applyQuaternion(invParent).normalize();
+  if (DOWN_VEC.dot(vU_local) < -0.96) {
+    vU_local.y = 0.96;
+    if (Math.hypot(vU_local.x, vU_local.z) < 0.08) vU_local.z = 0.28;
+    vU_local.normalize();
+  }
+  const qUpper = boneQuatDown(vU_local, new THREE.Vector3(0, 0, 1));
+  if (!hasLower) return { qUpper, qLower: ID_QUAT.clone(), bendRad: 0 };
+
+  const vL_world = new THREE.Vector3().subVectors(pC, elbow);
+  if (vL_world.lengthSq() < 1e-6) return { qUpper, qLower: ID_QUAT.clone(), bendRad: 0 };
+
+  const qUpperWorld = parentWorldQuat.clone().multiply(qUpper);
+  const vL_inUpper = vL_world.clone().normalize().applyQuaternion(qUpperWorld.clone().invert()).normalize();
+  if (isKnee && vL_inUpper.z > 0.08) {
+    vL_inUpper.z = 0.08;
+    vL_inUpper.normalize();
+  }
+  if (!isKnee && vL_inUpper.z < -0.18) {
+    vL_inUpper.z = -0.18;
+    vL_inUpper.normalize();
+  }
+  if (DOWN_VEC.dot(vL_inUpper) < -0.92) {
+    vL_inUpper.y = -0.92;
+    if (Math.hypot(vL_inUpper.x, vL_inUpper.z) < 1e-4) vL_inUpper.z = isKnee ? -0.28 : 0.28;
+    vL_inUpper.normalize();
+  }
+  const bendRad = Math.acos(clamp(DOWN_VEC.dot(vL_inUpper), -1, 1));
+  const qLower = boneQuatDown(vL_inUpper, new THREE.Vector3(0, 0, 1));
+  return { qUpper, qLower, bendRad };
+}
 
 function solveLimbLocalQuat(fromPt, toPt, parentWorldQuat, restVec = DOWN_VEC) {
 
@@ -1436,7 +1460,7 @@ function sampleSceneMoodFromVideo(nowSec) {
 
 
 
-function solveSingleActor(actor, wlm, lm2d, alpha, snapInstant = false, footLock = null) {
+function solveSingleActor(actor, wlm, lm2d, alpha, snapInstant = false, footLock = null, isCut = false) {
 
   const vis = (idx) => lm2d[idx]?.visibility ?? 0;
 
@@ -1484,7 +1508,9 @@ function solveSingleActor(actor, wlm, lm2d, alpha, snapInstant = false, footLock
 
   const rawSpine = new THREE.Vector3().subVectors(shMid, hipMid);
 
-  const validSpine = hasShoulders && hasHips && rawSpine.lengthSq() > 0.01 && rawSpine.clone().normalize().y > -0.15;
+  const spineDir = rawSpine.clone().normalize();
+  // y > -0.15 rejected any torso with shoulders below the hips, so a crawl kept an upright spine.
+  const validSpine = hasShoulders && hasHips && rawSpine.lengthSq() > 0.01 && spineDir.y > -0.62;
 
 
 
@@ -1508,7 +1534,8 @@ function solveSingleActor(actor, wlm, lm2d, alpha, snapInstant = false, footLock
 
     // 2-Stage Expressive Spine (high mobility: 78% waist lean + independent shoulder counter-twist!)
 
-    const lowerUp = new THREE.Vector3(0, 1, 0).lerp(spineUp, 0.78).normalize();
+    const spineFollow = spineUp.y < 0.45 ? 0.96 : 0.78;
+    const lowerUp = new THREE.Vector3(0, 1, 0).lerp(spineUp, spineFollow).normalize();
 
     qLowerTarget = clampTorsoGuard(basisQuatFromLeftUp(hipLeft, lowerUp));
 
@@ -1642,7 +1669,7 @@ function solveSingleActor(actor, wlm, lm2d, alpha, snapInstant = false, footLock
 
   const Q = actor.quats;
 
-  adaptiveSlerp(Q.lowerTorso, qLowerTarget, alpha * 0.9, snapInstant);
+  adaptiveSlerp(Q.lowerTorso, calmTorsoIfVideoUpright(qLowerTarget, lm2d), alpha * 0.9, snapInstant);
 
   adaptiveSlerp(Q.upperTorso, qUpperLocalTarget, alpha * 0.9, snapInstant);
 
@@ -1670,7 +1697,9 @@ function solveSingleActor(actor, wlm, lm2d, alpha, snapInstant = false, footLock
 
   if (hasLUA) {
 
-    const la = solveFlexChain(lSh, lEl, lWr, qUpperWorld, false, hasLLA);
+    const [lShUse, lElUse, lWrUse] = unswapLimb(lSh, lEl, lWr);
+    const la = solveFlexChain(lShUse, lElUse, lWrUse, qUpperWorld, false, hasLLA);
+    la.qUpper = matchArmHeight(la.qUpper, lm2d, 11, 13);
 
     adaptiveSlerp(Q.leftUpperArm, la.qUpper, alpha, snapInstant);
 
@@ -1692,7 +1721,9 @@ function solveSingleActor(actor, wlm, lm2d, alpha, snapInstant = false, footLock
 
   if (hasRUA) {
 
-    const ra = solveFlexChain(rSh, rEl, rWr, qUpperWorld, false, hasRLA);
+    const [rShUse, rElUse, rWrUse] = unswapLimb(rSh, rEl, rWr);
+    const ra = solveFlexChain(rShUse, rElUse, rWrUse, qUpperWorld, false, hasRLA);
+    ra.qUpper = matchArmHeight(ra.qUpper, lm2d, 12, 14);
 
     adaptiveSlerp(Q.rightUpperArm, ra.qUpper, alpha, snapInstant);
 
@@ -1710,7 +1741,7 @@ function solveSingleActor(actor, wlm, lm2d, alpha, snapInstant = false, footLock
 
   // Flexible Pole-Vector Legs (full squat/kneel/kick bend up to 146° in exact leg plane!)
 
-  const hasLUL = vis(23) >= 0.38 && vis(25) >= 0.38 && (lKnee.y < lHip.y + 0.25);
+  const hasLUL = vis(23) >= 0.38 && vis(25) >= 0.38 && (lKnee.y < lHip.y + 0.85);
 
   const hasLLL = hasLUL && vis(27) >= 0.38;
 
@@ -1736,7 +1767,7 @@ function solveSingleActor(actor, wlm, lm2d, alpha, snapInstant = false, footLock
 
 
 
-  const hasRUL = vis(24) >= 0.38 && vis(26) >= 0.38 && (rKnee.y < rHip.y + 0.25);
+  const hasRUL = vis(24) >= 0.38 && vis(26) >= 0.38 && (rKnee.y < rHip.y + 0.85);
 
   const hasRLL = hasRUL && vis(28) >= 0.38;
 
@@ -1836,16 +1867,24 @@ function solveSingleActor(actor, wlm, lm2d, alpha, snapInstant = false, footLock
 
 
   const quatsCopy = {};
-
+  const SPIKE_MAX = 125 * Math.PI / 180;
+  if (!actor.lastStableQuats) actor.lastStableQuats = {};
+  let spikesHeld = 0;
   for (const k of Object.keys(Q)) {
-
+    const prevQ = actor.lastStableQuats[k];
+    if (!isCut && prevQ) {
+      const ang = prevQ.angleTo(Q[k]);
+      if (ang > SPIKE_MAX) {
+        Q[k].copy(prevQ).slerp(Q[k], SPIKE_MAX / ang);
+        spikesHeld += 1;
+      }
+    }
+    actor.lastStableQuats[k] = Q[k].clone();
     actor.pose[k] = quatToArr(Q[k]);
-
     actor.rig[k].quaternion.copy(Q[k]);
-
     quatsCopy[k] = Q[k].clone();
-
   }
+  actor.spikesHeld = spikesHeld;
 
   applyScapulaFollow(actor.rig);
 
@@ -1881,8 +1920,6 @@ function applyScapulaFollow(rig) {
 
   if (!rig?.leftUpperArm || !rig?.rightUpperArm) return;
 
-  const torsoArch = clamp(-(rig.upperTorso?.rotation?.x || 0), -0.4, 0.4);
-
   const sides = [
 
     { key: 'leftUpperArm', sign: 1 },
@@ -1895,23 +1932,102 @@ function applyScapulaFollow(rig) {
 
     const d = DOWN_VEC.clone().applyQuaternion(rig[key].quaternion);
 
-    const lift = Math.max(0, d.y + 0.15) * 0.12;
+    const raise = clamp(d.y, 0, 1);
 
-    const cross = Math.max(0, -sign * d.x);
+    const reachOut = clamp(sign * d.x, 0, 1);
 
-    const fwd = clamp(d.z * 0.11 + cross * 0.09 - torsoArch * 0.06, -0.08, 0.15);
+    const reachFwd = clamp(d.z, -0.35, 1);
 
-    const inward = clamp(cross * 0.09 + lift * 0.35, 0, 0.11);
+    // Ổ vai nghỉ sát thân. Tách thêm tối đa 4 cm.
+    let ox = sign * (reachOut * 0.04 + raise * 0.01);
 
-    const yOff = clamp(lift + Math.max(0, torsoArch) * 0.04, -0.04, 0.15);
+    let oy = raise * 0.04;
 
-    rig[key].position.set(sign * (0.62 - inward), 0.58 + yOff, fwd);
+    let oz = reachFwd * 0.04;
+
+    const dist = Math.hypot(ox, oy, oz);
+
+    if (dist > 0.04) {
+
+      const s = 0.04 / dist;
+
+      ox *= s; oy *= s; oz *= s;
+
+    }
+
+    rig[key].position.set(sign * 0.41 + ox, 0.46 + oy, oz);
 
   }
 
 }
 
 
+
+const actorTracks = Array.from({ length: MAX_SLOTS }, (_, slot) => ({
+  slot, x: 0.5, y: 0.55, h: 0.4, misses: 99, used: false,
+}));
+
+function detAnchor(lm2d) {
+  const vis = (i) => lm2d?.[i]?.visibility ?? 0;
+  const hasH = vis(23) > 0.3 && vis(24) > 0.3;
+  const hasS = vis(11) > 0.3 && vis(12) > 0.3;
+  const x = hasH ? (lm2d[23].x + lm2d[24].x) * 0.5 : hasS ? (lm2d[11].x + lm2d[12].x) * 0.5 : 0.5;
+  const y = hasH ? (lm2d[23].y + lm2d[24].y) * 0.5 : hasS ? (lm2d[11].y + lm2d[12].y) * 0.5 : 0.55;
+  let minY = 1, maxY = 0, n = 0;
+  for (const pt of lm2d || []) {
+    if ((pt?.visibility ?? 0) > 0.3) {
+      minY = Math.min(minY, pt.y);
+      maxY = Math.max(maxY, pt.y);
+      n++;
+    }
+  }
+  return { x, y, h: n ? Math.max(0.05, maxY - minY) : 0.3 };
+}
+
+function assignActorSlots(dets, isCut, maxAllowed) {
+  if (isCut) actorTracks.forEach((t) => { t.used = false; t.misses = 99; });
+  const feats = dets.map((d) => ({ ...d, ...detAnchor(d.lm2d) }));
+  const usedDet = new Set();
+  const usedSlot = new Set();
+  const slotOf = new Array(MAX_SLOTS).fill(null);
+  const pairs = [];
+  for (const t of actorTracks) {
+    if (!t.used || t.misses >= 5 || t.slot >= maxAllowed) continue;
+    feats.forEach((f, i) => {
+      const scale = Math.max(0.08, t.h);
+      const dx = (f.x - t.x) / scale;
+      const dy = (f.y - t.y) / scale;
+      const dh = (f.h - t.h) / scale;
+      pairs.push({ slot: t.slot, i, cost: dx * dx + dy * dy + 0.85 * dh * dh });
+    });
+  }
+  pairs.sort((a, b) => a.cost - b.cost);
+  for (const pair of pairs) {
+    if (pair.cost > 0.62 || usedSlot.has(pair.slot) || usedDet.has(pair.i)) continue;
+    usedSlot.add(pair.slot);
+    usedDet.add(pair.i);
+    slotOf[pair.slot] = feats[pair.i];
+  }
+  const free = [];
+  for (let s = 0; s < maxAllowed; s++) if (!usedSlot.has(s)) free.push(s);
+  feats.filter((_, i) => !usedDet.has(i)).sort((a, b) => a.x - b.x).forEach((f, k) => {
+    if (k < free.length) slotOf[free[k]] = f;
+  });
+  for (const t of actorTracks) {
+    const hit = slotOf[t.slot];
+    if (hit) {
+      t.x = hit.x;
+      t.y = hit.y;
+      t.h = hit.h;
+      t.misses = 0;
+      t.used = true;
+    } else if (t.used) {
+      t.misses += 1;
+      if (t.misses > 5) t.used = false;
+    }
+  }
+  return slotOf;
+}
 
 function processMultiPoseResult(result, opts = {}) {
 
@@ -1933,44 +2049,29 @@ function processMultiPoseResult(result, opts = {}) {
 
 
 
-  // Sort detections left-to-right by center X for stable multi-person slot assignment
-
   const dets = [];
-
   for (let i = 0; i < nUse; i++) {
-
-    const lm2d = result.landmarks[i];
-
-    const hasH = (lm2d[23]?.visibility ?? 0) > 0.3 && (lm2d[24]?.visibility ?? 0) > 0.3;
-
-    const cx = hasH ? (lm2d[23].x + lm2d[24].x) * 0.5 : (lm2d[11].x + lm2d[12].x) * 0.5;
-
-    dets.push({ idx: i, hipX: cx, wlm: result.worldLandmarks[i], lm2d, footLock: (result.footLock || [])[i] || null });
-
+    dets.push({
+      idx: i,
+      wlm: result.worldLandmarks[i],
+      lm2d: result.landmarks[i],
+      footLock: (result.footLock || [])[i] || null,
+    });
   }
-
-  dets.sort((a, b) => a.hipX - b.hipX);
-
-
-
+  const slotOf = assignActorSlots(dets, Boolean(opts.isCut), maxAllowed);
   const solvedMeta = [];
-
   for (let s = 0; s < MAX_SLOTS; s++) {
-
-    if (s < dets.length) {
-
-      const m = solveSingleActor(actors[s], dets[s].wlm, dets[s].lm2d, alpha, snapInstant, dets[s].footLock);
-
+    const det = slotOf[s];
+    if (det) {
+      const m = solveSingleActor(actors[s], det.wlm, det.lm2d, alpha, snapInstant, det.footLock, Boolean(opts.isCut));
+      m.footLock = det.footLock || null;
       solvedMeta.push({ slot: s, ...m });
-
+    } else if (actorTracks[s].used && actorTracks[s].misses > 0 && actorTracks[s].misses <= 5 && actors[s].active) {
+      actors[s].rig.root.visible = true;
     } else {
-
       actors[s].rig.root.visible = false;
-
       actors[s].active = false;
-
     }
-
   }
 
 
@@ -1980,12 +2081,10 @@ function processMultiPoseResult(result, opts = {}) {
   if (solvedMeta.length > 1) {
 
     const minSep = 2.15;
-
-    for (let i = 1; i < solvedMeta.length; i++) {
-
-      const prevM = solvedMeta[i - 1];
-
-      const curM = solvedMeta[i];
+    const ordered = [...solvedMeta].sort((a, b) => actors[a.slot].pose.rootPos[0] - actors[b.slot].pose.rootPos[0]);
+    for (let i = 1; i < ordered.length; i++) {
+      const prevM = ordered[i - 1];
+      const curM = ordered[i];
 
       const prevA = actors[prevM.slot];
 
@@ -2013,16 +2112,12 @@ function processMultiPoseResult(result, opts = {}) {
 
       const dzCur = prevA.pose.rootPos[2] - curA.pose.rootPos[2];
 
-      if (Math.abs(dzCur) < 0.28) {
-
-        const targetGap = clamp(Math.abs(hDiff) * 2.2, 0.30, 0.75);
-
-        const sign = hDiff >= 0 ? 1 : -1; // taller actor slightly forward (+Z), shorter/further actor behind (-Z)
-
+      const sizeRatio = Math.max(prevM.hRatio, curM.hRatio) / Math.max(0.08, Math.min(prevM.hRatio, curM.hRatio));
+      if (sizeRatio > 1.18 || Math.abs(dzCur) < 0.28) {
+        const targetGap = sizeRatio > 1.18 ? clamp((sizeRatio - 1) * 2.6, 0.45, 1.8) : clamp(Math.abs(hDiff) * 2.2, 0.30, 0.75);
+        const sign = hDiff >= 0 ? 1 : -1;
         const midZ = 0.5 * (prevA.pose.rootPos[2] + curA.pose.rootPos[2]);
-
         prevA.pose.rootPos[2] = midZ + sign * targetGap * 0.5;
-
         curA.pose.rootPos[2] = midZ - sign * targetGap * 0.5;
 
         prevA.rig.root.position.z = prevA.pose.rootPos[2];
@@ -2197,7 +2292,7 @@ function processMultiPoseResult(result, opts = {}) {
 
   el.mConfidence.textContent = `${solvedMeta.length} người · Z:${a0.pose.rootPos[2].toFixed(1)}m`;
 
-  el.mTorso.textContent = `${rad2deg(a0.pose.lowerTorso[1])}°`;
+  el.mTorso.textContent = `${rad2deg(a0.pose.lowerTorso[0])}°/${rad2deg(a0.pose.lowerTorso[1])}°`;
 
   el.mArms.textContent = `${rad2deg(a0.pose.leftUpperArm[0])}° / ${rad2deg(a0.pose.rightUpperArm[0])}°`;
 
@@ -2218,7 +2313,7 @@ function processMultiPoseResult(result, opts = {}) {
     pose: JSON.parse(JSON.stringify(actors[m.slot].pose)),
 
     quats: m.quatsCopy,
-
+    footLock: m.footLock || null,
   }));
 
 
@@ -2925,30 +3020,33 @@ function renderInterpolatedRtmFrame(tSec) {
 
         tmpQ.copy(a0.quats[k]).slerp(a1.quats[k], u);
 
-        rig[k].quaternion.copy(tmpQ);
-
       } else if (a0.quats?.[k]) {
 
-        rig[k].quaternion.copy(a0.quats[k]);
+        tmpQ.copy(a0.quats[k]);
 
-      }
+      } else continue;
+
+      const meta = (f0.solvedMeta || []).find((m) => m.slot === s);
+
+      if (meta?.lm2d && k === 'leftUpperArm') tmpQ.copy(matchArmHeight(tmpQ, meta.lm2d, 11, 13));
+
+      if (meta?.lm2d && k === 'rightUpperArm') tmpQ.copy(matchArmHeight(tmpQ, meta.lm2d, 12, 14));
+
+      rig[k].quaternion.copy(tmpQ);
 
     }
 
     applyScapulaFollow(rig);
 
     const p0 = a0.pose.rootPos;
-
     const p1 = a1 ? a1.pose.rootPos : p0;
-
+    const planted = (a) => Boolean(a?.footLock && (a.footLock.contactL || a.footLock.contactR) && (a.footLock.blend ?? 1) > 0.45);
+    const holdFeet = Boolean(a1 && planted(a0) && planted(a1));
+    const slide = holdFeet ? u * 0.12 : u;
     rig.root.position.set(
-
-      lerp(p0[0], p1[0], u),
-
-      actors[s].baseRootY + lerp(p0[1], p1[1], u),
-
-      lerp(p0[2], p1[2], u)
-
+      lerp(p0[0], p1[0], slide),
+      actors[s].baseRootY + (holdFeet ? Math.min(p0[1], p1[1]) : lerp(p0[1], p1[1], u)),
+      lerp(p0[2], p1[2], slide)
     );
 
     rig.root.visible = true;
@@ -5342,9 +5440,41 @@ function refreshPlaybackAfterPostProcess(seekT = null) {
 
 
 
+
+const PP_ACTION_VI = {
+  left_front: 'đưa tay trái về phía trước (+Z)',
+  left_back: 'đưa tay trái ra sau (−Z)',
+  right_front: 'đưa tay phải về phía trước (+Z)',
+  right_back: 'đưa tay phải ra sau (−Z)',
+  smooth: 'xóa gai / làm mượt',
+  drop_arms: 'hạ tay',
+  straight_legs: 'đặt chân đứng thẳng',
+  natural_motion: 'làm chuyển động tự nhiên',
+};
+
+let ppBatchApplying = false;
+
+function ppActionLabel(action) {
+  return PP_ACTION_VI[action] || action || 'sửa không rõ';
+}
+
+function showPpNotice(kind, text) {
+  if (ppBatchApplying) return;
+  const box = document.getElementById('ppAiStatus');
+  if (box) {
+    box.className = kind ? kind : '';
+    box.textContent = text;
+  }
+  if (el.logLine) el.logLine.textContent = String(text || '').split('\n')[0];
+}
+
+function ppFixRelPath(name) {
+  return name ? `workspace_data/03_postprocess/${name}` : 'workspace_data/03_postprocess/';
+}
+
 async function applyPostProcessAction(actionType, actorIdxOverride = null, tStartOverride = null, tEndOverride = null) {
 
-  if (capturedFrames.length === 0) return;
+  if (capturedFrames.length === 0) return { ok: false, frames: 0, why: 'Chưa có khung hình mocap.' };
 
   if (tStartOverride !== null && el.ppStartT) el.ppStartT.value = Number(tStartOverride).toFixed(2);
 
@@ -5356,7 +5486,7 @@ async function applyPostProcessAction(actionType, actorIdxOverride = null, tStar
 
   const idxs = getTargetFrameIndices();
 
-  if (idxs.length === 0) return;
+  if (idxs.length === 0) return { ok: false, frames: 0, why: 'Không có khung nào trong khoảng thời gian này.' };
 
 
 
@@ -5626,155 +5756,114 @@ async function applyPostProcessAction(actionType, actorIdxOverride = null, tStar
 
   if (deltaMap[actionType]) reportRsiUserFix(deltaMap[actionType]);
 
-  el.logLine.textContent = `Hậu kỳ: Đã sửa ${idxs.length} keyframe cho A${actorId + 1} (${actionType}) & đồng bộ Blender/Roblox!`;
+  if (!ppBatchApplying) {
+    showPpNotice('ok', `Đã sửa ${idxs.length} khung của nhân vật A${actorId + 1}: ${ppActionLabel(actionType)}.\nĐã áp vào mocap và quét lại lỗi.`);
+  }
+  return { ok: true, frames: idxs.length, actorId, action: actionType };
 
 }
 
 
 
-function auditKeyframes() {
-
+function auditKeyframes(announce = false) {
   lastAuditFlags = [];
-
-  if (!el.ppFlagList || capturedFrames.length === 0) return;
-
-
+  if (!el.ppFlagList) return;
+  if (capturedFrames.length === 0) {
+    el.ppFlagList.textContent = 'Chưa có khung hình để quét.';
+    if (announce) showPpNotice('warn', 'Quét lỗi: chưa làm được.\nChưa có khung hình mocap. Hãy quét video trước, rồi bấm Quét lỗi lại.');
+    return;
+  }
 
   for (let i = 0; i < capturedFrames.length; i++) {
-
     const f = capturedFrames[i];
-
     const prev = i > 0 ? capturedFrames[i - 1] : null;
-
     for (const a of (f.actors || [])) {
-
-      // 1. Check arm stuck behind torso (-Z) suspiciously
-
-      for (const [k, label] of [['leftUpperArm', 'Tay Trái ra sau'], ['rightUpperArm', 'Tay Phải ra sau']]) {
-
+      for (const [k, label] of [['leftUpperArm', 'Tay trái ra sau'], ['rightUpperArm', 'Tay phải ra sau']]) {
         const q = a.quats?.[k];
-
         if (q) {
-
           const d = DOWN_VEC.clone().applyQuaternion(q);
-
           if (d.z < -0.28 && Math.abs(d.x) < 0.45) {
-
             lastAuditFlags.push({ t: f.t, actor: a.id, reason: `${label} (-Z)` });
-
           }
-
         }
-
       }
-
-      // 2. Check sudden 1-frame REAL 3D limb direction jump (> 72 deg) — ignores harmless ±π Euler/twist wrap!
-
+      const meta = (f.solvedMeta || []).find((m) => m.slot === a.id);
+      const lm = meta?.lm2d;
+      if (lm) {
+        const vis = (idx) => lm[idx]?.visibility ?? 0;
+        for (const [sh, wr, k, label] of [[11, 15, 'leftUpperArm', 'Tay trái'], [12, 16, 'rightUpperArm', 'Tay phải']]) {
+          const q = a.quats?.[k];
+          if (!q || vis(sh) < 0.4 || vis(wr) < 0.4) continue;
+          const up2d = lm[sh].y - lm[wr].y;
+          const up3d = DOWN_VEC.clone().applyQuaternion(q).y;
+          if (up2d > 0.06 && up3d < -0.2) {
+            lastAuditFlags.push({ t: f.t, actor: a.id, reason: `${label} video giơ, model hạ` });
+          } else if (up2d < -0.04 && up3d > 0.35) {
+            lastAuditFlags.push({ t: f.t, actor: a.id, reason: `${label} video hạ, model giơ` });
+          }
+        }
+      }
       if (prev && !f.cut) {
-
         const pa = (prev.actors || []).find((x) => x.id === a.id);
-
         if (pa) {
-
-          for (const [k, label] of [['leftUpperArm', 'Giật Tay Trái'], ['rightUpperArm', 'Giật Tay Phải'], ['leftUpperLeg', 'Giật Chân Trái'], ['rightUpperLeg', 'Giật Chân Phải']]) {
-
+          for (const [k, label] of [['leftUpperArm', 'Giật tay trái'], ['rightUpperArm', 'Giật tay phải'], ['leftUpperLeg', 'Giật chân trái'], ['rightUpperLeg', 'Giật chân phải']]) {
             const q0 = pa.quats?.[k], q1 = a.quats?.[k];
-
             if (q0 && q1) {
-
               const d0 = DOWN_VEC.clone().applyQuaternion(q0).normalize();
-
               const d1 = DOWN_VEC.clone().applyQuaternion(q1).normalize();
-
               const deg = (d0.angleTo(d1) * 180) / Math.PI;
-
               if (deg > 72) lastAuditFlags.push({ t: f.t, actor: a.id, reason: `${label} (${Math.round(deg)}°)` });
-
             }
-
           }
-
         }
-
       }
-
     }
-
   }
-
-
-
-  // Deduplicate nearby flags within 0.35s for the same actor
 
   const compact = [];
-
   for (const fl of lastAuditFlags) {
-
     if (!compact.some((c) => c.actor === fl.actor && Math.abs(c.t - fl.t) < 0.35 && c.reason === fl.reason)) {
-
       compact.push(fl);
-
     }
-
   }
-
-  lastAuditFlags = compact.slice(0, 12);
-
-
+  lastAuditFlags = compact.slice(0, 16);
+  const scanned = capturedFrames.length;
 
   if (lastAuditFlags.length === 0) {
-
-    el.ppFlagList.innerHTML = '<span style="color:var(--accent);">✓ Kiểm tra hậu kỳ sạch sẽ: Không phát hiện tay xuyên thân hay giật đột ngột!</span>';
-
+    el.ppFlagList.innerHTML = '<span style="color:var(--ok);">Không thấy tay xuyên thân, giật đột ngột, hay tay giơ/hạ ngược video.</span>';
+    if (announce) showPpNotice('ok', `Quét lỗi xong.\nĐã kiểm tra ${scanned} khung hình.\nKhông thấy tay xuyên thân, giật đột ngột, hay tay giơ/hạ ngược video.\nLưu ý: quét này không chứng minh cả tư thế đã giống video.`);
     return;
-
   }
 
-
-
-  el.ppFlagList.innerHTML = '<span style="color:var(--ochre);font-weight:600;">Cảnh báo hậu kỳ (bấm để nhảy tới sửa):</span>';
-
+  const kinds = {};
   for (const fl of lastAuditFlags) {
-
-    const btn = document.createElement('button');
-
-    btn.type = 'button';
-
-    btn.style.cssText = 'padding:2px 8px;font-size:11px;border-color:var(--ochre);color:var(--ochre);background:var(--ochre-bg);';
-
-    btn.textContent = `t=${fl.t.toFixed(2)}s · A${fl.actor + 1} ${fl.reason}`;
-
-    btn.addEventListener('click', () => {
-
-      if (el.ppActorSel) el.ppActorSel.value = String(fl.actor);
-
-      if (el.ppStartT) el.ppStartT.value = Math.max(0, fl.t - 0.15).toFixed(2);
-
-      if (el.ppEndT) el.ppEndT.value = (fl.t + 0.15).toFixed(2);
-
-      if (currentMediaKind === 'video') {
-
-        el.refVideo.pause();
-
-        isPlayingRtm = false;
-
-        el.refVideo.currentTime = fl.t;
-
-      }
-
-      renderInterpolatedRtmFrame(fl.t);
-
-      el.logLine.textContent = `Đã nhảy tới t=${fl.t.toFixed(2)}s (A${fl.actor + 1}: ${fl.reason}) — chọn nút sửa tay/chân ở trên!`;
-
-    });
-
-    el.ppFlagList.appendChild(btn);
-
+    const key = String(fl.reason).replace(/\s*\([^)]*\)\s*$/, '');
+    kinds[key] = (kinds[key] || 0) + 1;
   }
+  const kindText = Object.entries(kinds).map(([k, n]) => `${n} ${k.toLowerCase()}`).join(', ');
+  if (announce) showPpNotice('warn', `Quét lỗi xong.\nĐã kiểm tra ${scanned} khung hình, thấy ${lastAuditFlags.length} lỗi: ${kindText}.\nBấm từng dòng cam bên dưới để nhảy tới chỗ cần sửa.`);
 
+  el.ppFlagList.innerHTML = `<span style="color:var(--ochre);font-weight:600;">${lastAuditFlags.length} lỗi — bấm một dòng để nhảy tới và sửa:</span>`;
+  for (const fl of lastAuditFlags) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.style.cssText = 'padding:2px 8px;font-size:11px;border-color:var(--ochre);color:var(--ochre);background:var(--ochre-bg);';
+    btn.textContent = `t=${fl.t.toFixed(2)}s · nhân vật A${fl.actor + 1} · ${fl.reason}`;
+    btn.addEventListener('click', () => {
+      if (el.ppActorSel) el.ppActorSel.value = String(fl.actor);
+      if (el.ppStartT) el.ppStartT.value = Math.max(0, fl.t - 0.15).toFixed(2);
+      if (el.ppEndT) el.ppEndT.value = (fl.t + 0.15).toFixed(2);
+      if (currentMediaKind === 'video') {
+        el.refVideo.pause();
+        isPlayingRtm = false;
+        el.refVideo.currentTime = fl.t;
+      }
+      renderInterpolatedRtmFrame(fl.t);
+      showPpNotice('info', `Đã nhảy tới ${fl.t.toFixed(2)} giây, nhân vật A${fl.actor + 1}.\nLỗi: ${fl.reason}.\nKhoảng sửa đã đặt ${el.ppStartT?.value || '?'}s – ${el.ppEndT?.value || '?'}s. Chọn nút sửa tay/chân ở trên nếu muốn sửa tay.`);
+    });
+    el.ppFlagList.appendChild(btn);
+  }
 }
-
-
 
 el.btnPpUseNow?.addEventListener('click', () => {
 
@@ -5790,7 +5879,7 @@ el.btnPpUseNow?.addEventListener('click', () => {
 
 
 
-el.btnAuditFrames?.addEventListener('click', auditKeyframes);
+el.btnAuditFrames?.addEventListener('click', () => auditKeyframes(true));
 
 el.btnPpLeftFront?.addEventListener('click', () => applyPostProcessAction('left_front'));
 
@@ -5844,280 +5933,263 @@ el.btnPpUndo?.addEventListener('click', () => {
 
   auditKeyframes();
 
-  el.logLine.textContent = 'Đã Hoàn Tác bước sửa hậu kỳ vừa rồi!';
+  showPpNotice('ok', 'Đã hoàn tác bước sửa vừa rồi.\nCảnh đã trở về trước bước đó.');
 
 });
 
 
 
 el.btnExportPostPkg?.addEventListener('click', async () => {
-
-  if (capturedFrames.length === 0) return;
-
-  el.logLine.textContent = 'Đang đóng gói ảnh video + Keyframe hậu kỳ gửi AI...';
-
-  const idxs = getTargetFrameIndices();
-
-  const pickTimes = [];
-
-  for (const fl of lastAuditFlags.slice(0, 4)) pickTimes.push({ t: fl.t, reason: `A${fl.actor + 1} ${fl.reason}` });
-
-  if (idxs.length > 0 && pickTimes.length < 5) {
-
-    const mid = capturedFrames[idxs[Math.floor(idxs.length / 2)]];
-
-    pickTimes.push({ t: mid.t, reason: 'Khung hình đang chọn sửa' });
-
+  if (capturedFrames.length === 0) {
+    showPpNotice('warn', 'Gửi gói AI: chưa làm được.\nChưa có khung hình mocap. Hãy quét video trước, rồi bấm Gửi gói AI.');
+    return;
   }
-
-  const snaps = [];
-
-  for (const pt of pickTimes) {
-
-    const seqMatch = rtmPlaybackSeq.reduce((best, cur) => (Math.abs(cur.t - pt.t) < Math.abs(best.t - pt.t) ? cur : best), rtmPlaybackSeq[0]);
-
-    if (seqMatch) {
-
-      renderInterpolatedRtmFrame(seqMatch.t);
-
-      const s = await captureSideBySideSnapshot(seqMatch.t, seqMatch.preview, seqMatch.solvedMeta);
-
-      s.reason = pt.reason;
-
-      snaps.push(s);
-
-    }
-
-  }
-
   const pkgNameRaw = (el.ppPkgName?.value || '').trim() || `${currentVideoName}_hauky`;
-
-  const rStart = parseFloat(el.ppStartT.value) || 0;
-
-  const rEnd = parseFloat(el.ppEndT.value) || 0;
-
-
-
-  const allCompact = buildCompactPayload().frames;
-
-  let scoped = [];
-
-  if (rEnd > rStart + 0.01) {
-
-    const firstIdx = allCompact.findIndex((fr) => fr.t >= rStart);
-
-    let lastIdx = allCompact.length - 1;
-
-    for (let i = allCompact.length - 1; i >= 0; i--) {
-
-      if (allCompact[i].t <= rEnd) { lastIdx = i; break; }
-
-    }
-
-    const lo = Math.max(0, (firstIdx >= 0 ? firstIdx : 0) - 2);
-
-    const hi = Math.min(allCompact.length - 1, lastIdx + 2);
-
-    scoped = allCompact.slice(lo, hi + 1);
-
-  } else if (lastAuditFlags.length > 0) {
-
-    const keepIdx = new Set();
-
-    for (let i = 0; i < allCompact.length; i++) {
-
-      if (lastAuditFlags.some((fl) => Math.abs(allCompact[i].t - fl.t) <= 0.06)) {
-
-        for (let k = Math.max(0, i - 2); k <= Math.min(allCompact.length - 1, i + 2); k++) keepIdx.add(k);
-
-      }
-
-    }
-
-    scoped = Array.from(keepIdx).sort((a, b) => a - b).map((i) => allCompact[i]);
-
-  } else {
-
-    scoped = allCompact.slice(0, 30);
-
+  const btn = el.btnExportPostPkg;
+  const oldLabel = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Đang gửi…';
   }
-
-  if (scoped.length > 48) scoped = scoped.slice(0, 48);
-
-
-
-  // Unwrap ±π Euler discontinuities & strip redundant top-level pose fields (~85% lighter, zero truncation!)
-
-  const prevEulerByActor = {};
-
-  const unwrap3 = (prev, cur) => cur.map((v, idx) => {
-
-    let a = v;
-
-    while (a - prev[idx] > Math.PI) a -= 2 * Math.PI;
-
-    while (a - prev[idx] < -Math.PI) a += 2 * Math.PI;
-
-    return Number(a.toFixed(3));
-
-  });
-
-  const leanKeyframes = scoped.map((fr) => ({
-
-    frame: fr.frame,
-
-    t: fr.t,
-
-    ...(fr.cut ? { cut: true } : {}),
-
-    actors: (fr.actors || []).map((ac) => {
-
-      const pid = ac.id ?? 0;
-
-      const outA = { id: pid, root: ac.root };
-
-      const pMap = (prevEulerByActor[pid] = prevEulerByActor[pid] || {});
-
-      for (const jk of ['lt', 'ut', 'hd', 'lua', 'lla', 'rua', 'rla', 'lul', 'lll', 'rul', 'rll']) {
-
-        if (!ac[jk]) continue;
-
-        outA[jk] = (!fr.cut && pMap[jk]) ? unwrap3(pMap[jk], ac[jk]) : ac[jk];
-
-        pMap[jk] = outA[jk];
-
+  showPpNotice('busy', `Đang gửi gói AI "${pkgNameRaw}".\nĐang chụp ảnh và lưu keyframe. Chưa xong — đợi dòng này đổi thành "Đã gửi".`);
+  try {
+    const idxs = getTargetFrameIndices();
+    const pickTimes = [];
+    for (const fl of lastAuditFlags.slice(0, 4)) pickTimes.push({ t: fl.t, reason: `A${fl.actor + 1} ${fl.reason}` });
+    if (idxs.length > 0 && pickTimes.length < 5) {
+      const mid = capturedFrames[idxs[Math.floor(idxs.length / 2)]];
+      pickTimes.push({ t: mid.t, reason: 'Khung hình đang chọn sửa' });
+    }
+    const snaps = [];
+    for (const pt of pickTimes) {
+      const seqMatch = rtmPlaybackSeq.reduce((best, cur) => (Math.abs(cur.t - pt.t) < Math.abs(best.t - pt.t) ? cur : best), rtmPlaybackSeq[0]);
+      if (seqMatch) {
+        renderInterpolatedRtmFrame(seqMatch.t);
+        const s = await captureSideBySideSnapshot(seqMatch.t, seqMatch.preview, seqMatch.solvedMeta);
+        s.reason = pt.reason;
+        snaps.push(s);
       }
+    }
+    const rStart = parseFloat(el.ppStartT.value) || 0;
+    const rEnd = parseFloat(el.ppEndT.value) || 0;
 
-      return outA;
+    const allCompact = buildCompactPayload().frames;
+    let scoped = [];
+    if (rEnd > rStart + 0.01) {
+      const firstIdx = allCompact.findIndex((fr) => fr.t >= rStart);
+      let lastIdx = allCompact.length - 1;
+      for (let i = allCompact.length - 1; i >= 0; i--) {
+        if (allCompact[i].t <= rEnd) { lastIdx = i; break; }
+      }
+      const lo = Math.max(0, (firstIdx >= 0 ? firstIdx : 0) - 2);
+      const hi = Math.min(allCompact.length - 1, lastIdx + 2);
+      scoped = allCompact.slice(lo, hi + 1);
+    } else if (lastAuditFlags.length > 0) {
+      const keepIdx = new Set();
+      for (let i = 0; i < allCompact.length; i++) {
+        if (lastAuditFlags.some((fl) => Math.abs(allCompact[i].t - fl.t) <= 0.06)) {
+          for (let k = Math.max(0, i - 2); k <= Math.min(allCompact.length - 1, i + 2); k++) keepIdx.add(k);
+        }
+      }
+      scoped = Array.from(keepIdx).sort((a, b) => a - b).map((i) => allCompact[i]);
+    } else {
+      scoped = allCompact.slice(0, 30);
+    }
+    if (scoped.length > 48) scoped = scoped.slice(0, 48);
 
-    }),
+    const prevEulerByActor = {};
+    const unwrap3 = (prev, cur) => cur.map((v, idx) => {
+      let a = v;
+      while (a - prev[idx] > Math.PI) a -= 2 * Math.PI;
+      while (a - prev[idx] < -Math.PI) a += 2 * Math.PI;
+      return Number(a.toFixed(3));
+    });
+    const leanKeyframes = scoped.map((fr) => ({
+      frame: fr.frame,
+      t: fr.t,
+      ...(fr.cut ? { cut: true } : {}),
+      actors: (fr.actors || []).map((ac) => {
+        const pid = ac.id ?? 0;
+        const outA = { id: pid, root: ac.root };
+        const pMap = (prevEulerByActor[pid] = prevEulerByActor[pid] || {});
+        for (const jk of ['lt', 'ut', 'hd', 'lua', 'lla', 'rua', 'rla', 'lul', 'lll', 'rul', 'rll']) {
+          if (!ac[jk]) continue;
+          outA[jk] = (!fr.cut && pMap[jk]) ? unwrap3(pMap[jk], ac[jk]) : ac[jk];
+          pMap[jk] = outA[jk];
+        }
+        return outA;
+      }),
+    }));
 
-  }));
-
-
-
-  const payload = {
-
-    package_name: pkgNameRaw,
-
-    scene: currentVideoName,
-
-    range: { tStart: rStart, tEnd: rEnd },
-
-    flagged_frames: lastAuditFlags,
-
-    keyframes: leanKeyframes,
-
-    snapshots: snaps,
-
-  };
-
-  const res = await fetch('/api/export_postprocess_package', {
-
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-
-  });
-
-  const out = await res.json();
-
-  if (out.ok) {
-
-    el.logLine.textContent = `Đã lưu Gói "${out.package_name}" (${leanKeyframes.length}f gọn nhẹ · ${out.snapshots} ảnh · ${out.flagged} cảnh báo) tại ${out.pkg_path}`;
-
+    const payload = {
+      package_name: pkgNameRaw,
+      scene: currentVideoName,
+      range: { tStart: rStart, tEnd: rEnd },
+      flagged_frames: lastAuditFlags,
+      keyframes: leanKeyframes,
+      snapshots: snaps,
+    };
+    const res = await fetch('/api/export_postprocess_package', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
+    const out = await res.json().catch(() => ({ ok: false, error: `Server trả mã ${res.status}` }));
+    if (out.ok) {
+      const savedAs = `workspace_data/03_postprocess/${out.package_name}/package.json`;
+      showPpNotice('ok', `Đã gửi gói AI "${out.package_name}".\nĐã lưu ${leanKeyframes.length} khung hình, ${out.snapshots} ảnh, ${out.flagged} cảnh báo.\nNơi lưu: ${savedAs}\nViệc tiếp theo: nhờ AI viết fixes.json trong cùng thư mục, rồi chọn file đó và bấm Nạp sửa AI. Cảnh mocap chưa bị sửa ở bước này.`);
+      await refreshAiFixList();
+    } else {
+      showPpNotice('err', `Gửi gói AI thất bại. Gói chưa được lưu.\nLý do: ${out.error || 'không rõ lỗi'}.`);
+    }
+  } catch (err) {
+    showPpNotice('err', `Gửi gói AI thất bại. Gói chưa được lưu.\nLý do: ${err?.message || err}.`);
+  } finally {
+    if (btn) {
+      btn.textContent = oldLabel || 'Gửi gói AI';
+      btn.disabled = capturedFrames.length === 0;
+    }
   }
-
 });
 
-
-
-async function refreshAiFixList() {
-
+function fillFixSelect(files, preferred) {
   if (!el.ppFixSelect) return;
-
-  try {
-
-    const res = await fetch('/api/postprocess_fixes');
-
-    const out = await res.json();
-
-    el.ppFixSelect.innerHTML = '';
-
-    if (!out.files || out.files.length === 0) {
-
-      el.ppFixSelect.innerHTML = '<option value="">(Chưa có bản sửa AI)</option>';
-
-      return;
-
-    }
-
-    for (const fn of out.files) {
-
-      const opt = document.createElement('option');
-
-      opt.value = fn;
-
-      opt.textContent = fn;
-
-      el.ppFixSelect.appendChild(opt);
-
-    }
-
-  } catch {}
-
+  const prev = preferred || el.ppFixSelect.value;
+  el.ppFixSelect.innerHTML = '';
+  if (!files.length) {
+    el.ppFixSelect.innerHTML = '<option value="">(Chưa có bản sửa)</option>';
+    const cap = document.getElementById('ppFixCaption');
+    if (cap) cap.textContent = 'Chưa có file. Đặt fixes.json trong workspace_data/03_postprocess/<tên gói>/fixes.json rồi tải lại danh sách.';
+    return;
+  }
+  for (const item of files) {
+    const name = typeof item === 'string' ? item : item.name;
+    const count = typeof item === 'object' && item ? item.count : null;
+    const summary = typeof item === 'object' && item ? (item.summary || '') : '';
+    const opt = document.createElement('option');
+    opt.value = name;
+    const short = String(name).replace(/\/fixes\.json$/, '').replace(/_fixes\.json$/, '');
+    opt.textContent = count == null ? name : `${short} · ${count} sửa`;
+    opt.title = summary ? `${ppFixRelPath(name)}\n${summary}` : ppFixRelPath(name);
+    opt.dataset.summary = summary;
+    opt.dataset.count = count == null ? '' : String(count);
+    el.ppFixSelect.appendChild(opt);
+  }
+  if (prev && [...el.ppFixSelect.options].some((o) => o.value === prev)) el.ppFixSelect.value = prev;
+  announceSelectedFix(false);
 }
 
+function announceSelectedFix(fromUser) {
+  const cap = document.getElementById('ppFixCaption');
+  const name = el.ppFixSelect?.value || '';
+  if (!name) {
+    if (cap) cap.textContent = 'Chưa chọn file. Bản sửa nằm trong workspace_data/03_postprocess/<tên gói>/fixes.json';
+    return;
+  }
+  const opt = el.ppFixSelect.selectedOptions?.[0];
+  const count = opt?.dataset.count;
+  const summary = opt?.dataset.summary || '';
+  const rel = ppFixRelPath(name);
+  const countText = count === '' || count == null ? 'chưa rõ số mục' : `${count} mục sửa`;
+  if (cap) cap.textContent = `Đang chọn: ${rel} — ${countText}. Chưa áp cho đến khi bấm Nạp sửa AI.`;
+  if (fromUser) {
+    showPpNotice('info', `Đã chọn file "${name}" (${countText}). Chưa áp vào cảnh.\nĐường dẫn: ${rel}${summary ? `\nNội dung file: ${summary}` : ''}\nBấm "Nạp sửa AI" nếu muốn áp các sửa này.`);
+  }
+}
+
+async function refreshAiFixList() {
+  if (!el.ppFixSelect) return;
+  try {
+    const res = await fetch('/api/postprocess_fixes');
+    const out = await res.json();
+    let files = Array.isArray(out.files) ? out.files : [];
+    const alreadyDetailed = files[0] && typeof files[0] === 'object' && 'count' in files[0];
+    if (!alreadyDetailed && files.length) {
+      const names = files.map((f) => (typeof f === 'string' ? f : f.name)).filter(Boolean);
+      files = await Promise.all(names.map(async (name) => {
+        try {
+          const r = await fetch(`/api/postprocess_fixes?file=${encodeURIComponent(name)}`);
+          const j = await r.json();
+          const list = Array.isArray(j.fixes?.fixes) ? j.fixes.fixes : [];
+          return { name: j.file || name, count: list.length, summary: j.fixes?.summary || '' };
+        } catch {
+          return { name, count: null, summary: 'Không đọc được file' };
+        }
+      }));
+    }
+    fillFixSelect(files);
+  } catch {
+    showPpNotice('err', 'Không tải được danh sách bản sửa.\nServer studio có thể đã tắt. Mở lại START_STUDIO.bat rồi tải lại trang.');
+  }
+}
+
+el.ppFixSelect?.addEventListener('change', () => announceSelectedFix(true));
 refreshAiFixList();
 
-
-
 el.btnApplyAiFixes?.addEventListener('click', async () => {
-
-  try {
-
-    const chosen = el.ppFixSelect?.value || '';
-
-    const url = chosen ? `/api/postprocess_fixes?file=${encodeURIComponent(chosen)}` : '/api/postprocess_fixes';
-
-    const res = await fetch(url);
-
-    const out = await res.json();
-
-    await refreshAiFixList();
-
-    if (!out.ok || !out.fixes || !Array.isArray(out.fixes.fixes) || out.fixes.fixes.length === 0) {
-
-      el.logLine.textContent = 'Chưa có file bản sửa AI nào trong workspace_data/. Hãy đặt tên gói -> bấm "Gửi Gói AI" rồi nhắn AI xử lý!';
-
-      return;
-
-    }
-
-    const details = [];
-
-    for (const fx of out.fixes.fixes) {
-
-      await applyPostProcessAction(fx.action, fx.actor ?? 0, fx.tStart ?? 0, fx.tEnd ?? 0);
-
-      details.push(`A${(fx.actor ?? 0) + 1} (${Number(fx.tStart ?? 0).toFixed(1)}–${Number(fx.tEnd ?? 0).toFixed(1)}s): ${fx.reason || fx.action}`);
-
-    }
-
-    if (el.ppFlagList) {
-
-      el.ppFlagList.innerHTML = `<span style="color:var(--accent);font-weight:600;">✓ Đã nạp "${out.file}":</span> <span>${details.join(' · ')}</span>`;
-
-    }
-
-    el.logLine.textContent = `Đã nạp "${out.file}" (${out.fixes.fixes.length} mục: ${details[0] || ''})!`;
-
-  } catch {
-
-    el.logLine.textContent = 'Lỗi nạp bản sửa hậu kỳ AI.';
-
+  const btn = el.btnApplyAiFixes;
+  const oldLabel = btn ? btn.textContent : '';
+  const chosen = el.ppFixSelect?.value || '';
+  if (!chosen) {
+    showPpNotice('warn', 'Nạp sửa AI: chưa làm được.\nChưa chọn file. Mở danh sách, chọn một bản sửa, rồi bấm Nạp sửa AI.');
+    return;
   }
-
+  if (capturedFrames.length === 0) {
+    showPpNotice('warn', `Nạp sửa AI: chưa làm được.\nĐã chọn "${chosen}" nhưng chưa có khung hình mocap để áp. Hãy quét video trước.`);
+    return;
+  }
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Đang nạp…';
+  }
+  showPpNotice('busy', `Đang nạp "${chosen}".\nChưa xong — đợi dòng này liệt kê từng mục đã áp.`);
+  try {
+    const url = `/api/postprocess_fixes?file=${encodeURIComponent(chosen)}`;
+    const res = await fetch(url);
+    const out = await res.json();
+    if (!out.ok || !out.fixes || !Array.isArray(out.fixes.fixes) || out.fixes.fixes.length === 0) {
+      showPpNotice('warn', `Nạp sửa AI: không áp được "${chosen}".\nFile không có mục sửa, hoặc server không đọc được.\nĐường dẫn kỳ vọng: ${ppFixRelPath(chosen)}`);
+      return;
+    }
+    const lines = [];
+    let applied = 0;
+    let missed = 0;
+    ppBatchApplying = true;
+    try {
+      for (const fx of out.fixes.fixes) {
+        const result = await applyPostProcessAction(fx.action, fx.actor ?? 0, fx.tStart ?? 0, fx.tEnd ?? 0);
+        const who = `A${(fx.actor ?? 0) + 1}`;
+        const span = `${Number(fx.tStart ?? 0).toFixed(1)}–${Number(fx.tEnd ?? 0).toFixed(1)}s`;
+        const what = ppActionLabel(fx.action);
+        const why = fx.reason ? ` Lý do: ${fx.reason}` : '';
+        if (result?.ok) {
+          applied += 1;
+          lines.push(`${applied}. ${who}, ${span}: ${what}. Đã sửa ${result.frames} khung.${why}`);
+        } else {
+          missed += 1;
+          lines.push(`Bỏ qua ${who}, ${span}: ${what}. ${result?.why || 'Không áp được.'}${why}`);
+        }
+      }
+    } finally {
+      ppBatchApplying = false;
+    }
+    auditKeyframes();
+    const head = missed
+      ? `Đã nạp "${out.file || chosen}": áp ${applied} mục, bỏ qua ${missed} mục.`
+      : `Đã nạp "${out.file || chosen}": áp ${applied} mục vào mocap.`;
+    showPpNotice(missed ? 'warn' : 'ok', `${head}\n${lines.join('\n')}\nĐã quét lại lỗi sau khi nạp. Cảnh đã đổi — bấm Hoàn tác nếu muốn lùi từng bước.`);
+    await refreshAiFixList();
+    if (el.ppFixSelect && [...el.ppFixSelect.options].some((o) => o.value === (out.file || chosen))) {
+      el.ppFixSelect.value = out.file || chosen;
+      announceSelectedFix(false);
+    }
+  } catch (err) {
+    showPpNotice('err', `Nạp sửa AI thất bại. Cảnh có thể chỉ đổi một phần.\nLý do: ${err?.message || err}.`);
+  } finally {
+    if (btn) {
+      btn.textContent = oldLabel || 'Nạp sửa AI';
+      btn.disabled = capturedFrames.length === 0;
+    }
+  }
 });
-
 
 
 // Auto-restore last scanned mocap from server on page reload (so Ctrl+F5 never loses your work!)
@@ -7756,6 +7828,7 @@ if (typeof ResizeObserver !== 'undefined') {
 
 
 let batchLearnAborted = false;
+let batchLearnJobId = '';
 
 
 
@@ -7765,9 +7838,9 @@ async function runSingleLearnClip(file) {
 
     max_actors: parseInt(el.selMaxActors?.value || '2', 10) || 2,
 
-    target_fps: 15,
+    target_fps: 8,
 
-    max_frames: 150,
+    max_frames: 64,
 
     start_sec: 0,
 
@@ -7786,10 +7859,14 @@ async function runSingleLearnClip(file) {
   if (!sJson.ok) throw new Error(sJson.error || 'Analyze start failed');
 
   const jobId = sJson.job_id;
+  batchLearnJobId = jobId;
 
   while (true) {
 
-    if (batchLearnAborted) throw new Error('Đã dừng học hàng loạt');
+    if (batchLearnAborted) {
+      try { await fetch(`/api/analyze_cancel?job=${encodeURIComponent(jobId)}`); } catch {}
+      throw new Error('Đã dừng học hàng loạt');
+    }
 
     await new Promise((r) => setTimeout(r, 320));
 
@@ -7893,7 +7970,7 @@ async function runBatchDepthLearning(fileList) {
 
     }
 
-    await new Promise((r) => setTimeout(r, 180));
+    await new Promise((r) => setTimeout(r, 4000));
 
   }
 
@@ -7928,11 +8005,12 @@ el.batchLearnInput?.addEventListener('change', (ev) => {
 });
 
 el.btnStopBatchLearn?.addEventListener('click', () => {
-
   batchLearnAborted = true;
-
+  if (batchLearnJobId) {
+    fetch(`/api/analyze_cancel?job=${encodeURIComponent(batchLearnJobId)}`).catch(() => {});
+  }
   if (el.btnStopBatchLearn) el.btnStopBatchLearn.disabled = true;
-
+  if (el.batchLearnStatus) el.batchLearnStatus.textContent = 'Đang cắt GPU... clip hiện tại sẽ dừng, không học clip sau.';
 });
 
 

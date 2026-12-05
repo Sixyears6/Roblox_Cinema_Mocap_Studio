@@ -1064,6 +1064,8 @@ def analyze_media_bytes(
 
     video_style: str | None = None,
 
+    cancel_event=None,
+
 ):
 
     det_model, pose_model = get_rtmw3d_models()
@@ -1194,7 +1196,7 @@ def analyze_media_bytes(
                 try:
                     if start_f > 0:
                         cap.set(cv2.CAP_PROP_POS_FRAMES, start_f)
-                    while idx < end_f and queued < effective_max and not decode_cancel.is_set():
+                    while idx < end_f and queued < effective_max and not decode_cancel.is_set() and not (cancel_event is not None and cancel_event.is_set()):
                         t_now = idx / src_fps
                         if t_now + 1e-4 >= next_sample_t:
                             ret, frame = cap.read()
@@ -1294,6 +1296,10 @@ def analyze_media_bytes(
 
     try:
         for i, t_s, bgr in _iter_scan_frames():
+            if cancel_event is not None and cancel_event.is_set():
+                if decode_cancel is not None:
+                    decode_cancel.set()
+                raise RuntimeError("cancelled")
 
             small_bgr = cv2.resize(bgr, (64, 36), interpolation=cv2.INTER_AREA)
 
@@ -1685,6 +1691,21 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
 
 
 
+        if path == "/api/analyze_cancel":
+            qs = urllib.parse.parse_qs(parsed.query)
+            job_id = (qs.get("job") or [""])[0]
+            with JOBS_LOCK:
+                job = JOBS.get(job_id)
+                if not job:
+                    self._send_json({"ok": False, "error": "Job not found"}, 404)
+                    return
+                ev = job.get("cancel_ev")
+                if ev is not None:
+                    ev.set()
+                job["status"] = "cancelled"
+            self._send_json({"ok": True})
+            return
+
         if path == "/api/analyze_status":
 
             qs = urllib.parse.parse_qs(parsed.query)
@@ -1817,86 +1838,61 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
 
 
         if path == "/api/postprocess_fixes":
-
             PP_ROOT_DIR.mkdir(parents=True, exist_ok=True)
-
             qs = urllib.parse.parse_qs(parsed.query)
-
             req_file = qs.get("file", [None])[0]
 
+            def _pp_fix_entry(name, path_obj):
+                count = 0
+                summary = ""
+                package_name = ""
+                try:
+                    data = json.loads(path_obj.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        fixes = data.get("fixes")
+                        count = len(fixes) if isinstance(fixes, list) else 0
+                        summary = str(data.get("summary") or "")[:220]
+                        package_name = str(data.get("package_name") or "")
+                except Exception as exc:
+                    summary = f"Không đọc được: {exc}"
+                return {"name": name, "count": count, "summary": summary, "package_name": package_name}
+
             sub_fixes = []
-
             for sub in PP_ROOT_DIR.iterdir():
-
                 if sub.is_dir():
-
                     fx = sub / "fixes.json"
-
                     if fx.exists():
-
                         sub_fixes.append((fx.stat().st_mtime, f"{sub.name}/fixes.json", fx))
-
             sub_fixes.sort(key=lambda item: item[0], reverse=True)
-
-            files = [{"name": n, "path": str(p)} for _, n, p in sub_fixes]
-
+            file_entries = [_pp_fix_entry(n, p) for _, n, p in sub_fixes]
             latest_fix = PP_ROOT_DIR / "_latest_fixes.json"
-
             if latest_fix.exists():
-
-                files.append({"name": "_latest_fixes.json", "path": str(latest_fix)})
-
-
+                file_entries.append(_pp_fix_entry("_latest_fixes.json", latest_fix))
 
             target_path = None
-
             if req_file:
-
                 if "/" in req_file:
-
                     pkg_part = safe_name(req_file.split("/")[0])
-
                     cand = PP_ROOT_DIR / pkg_part / "fixes.json"
-
                 else:
-
                     stem = safe_name(req_file.replace("_fixes.json", ""))
-
                     cand_sub = PP_ROOT_DIR / stem / "fixes.json"
-
                     cand = cand_sub if cand_sub.exists() else (PP_ROOT_DIR / safe_name(req_file))
-
                 if cand.exists():
-
                     target_path = cand
 
-            elif files:
-
-                target_path = Path(files[0]["path"])
-
-
-
-            if target_path and target_path.exists():
-
+            if req_file and target_path and target_path.exists():
                 try:
-
                     data = json.loads(target_path.read_text(encoding="utf-8"))
-
                     disp_name = f"{target_path.parent.name}/fixes.json" if target_path.name == "fixes.json" else target_path.name
-
-                    self._send_json({"ok": True, "file": disp_name, "files": [f["name"] for f in files], "fixes": data})
-
+                    self._send_json({"ok": True, "file": disp_name, "files": file_entries, "fixes": data})
                 except Exception as exc:
-
-                    self._send_json({"ok": False, "error": str(exc)}, 500)
-
+                    self._send_json({"ok": False, "error": str(exc), "files": file_entries, "fixes": None}, 500)
+            elif req_file:
+                self._send_json({"ok": False, "error": "Không thấy file bản sửa đã chọn.", "files": file_entries, "fixes": None}, 404)
             else:
-
-                self._send_json({"ok": False, "files": [], "fixes": None})
-
+                self._send_json({"ok": True, "files": file_entries, "fixes": None})
             return
-
-
 
         super().do_GET()
 
@@ -1971,12 +1967,14 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
 
 
                 job_id = uuid.uuid4().hex[:12]
+                cancel_ev = threading.Event()
 
                 with JOBS_LOCK:
 
                     JOBS[job_id] = {
 
                         "status": "running",
+                        "cancel_ev": cancel_ev,
 
                         "done": 0,
 
@@ -2041,6 +2039,7 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
                             progress_cb=_cb,
 
                             video_style=video_style,
+                            cancel_event=cancel_ev,
 
                         )
 

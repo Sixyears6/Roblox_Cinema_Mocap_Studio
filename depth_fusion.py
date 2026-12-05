@@ -293,6 +293,11 @@ class DepthAnythingV2Engine:
 
                 shift_z = smooth_actor_z[a_slot]
 
+                raw_leg_z = {
+                    i: float(wlm[i]["z"])
+                    for i in (23, 24, 25, 26, 27, 28)
+                    if i < len(wlm)
+                }
                 for i in range(len(wlm)):
                     wlm[i]["z"] = round(float(wlm[i]["z"]) * 0.65 + shift_z, 4)
                     l2d[i]["z"] = wlm[i]["z"]
@@ -305,11 +310,18 @@ class DepthAnythingV2Engine:
                     if l2d[r_i].get("visibility", 0) < 0.32 or l2d[m_i].get("visibility", 0) < 0.32:
                         continue
                     xy_u = math.hypot(wlm[m_i]["x"] - wlm[r_i]["x"], wlm[m_i]["y"] - wlm[r_i]["y"])
-                    dz_u_raw = float(wlm[m_i]["z"] - wlm[r_i]["z"])
+                    if is_leg and r_i in raw_leg_z and m_i in raw_leg_z:
+                        dz_u_raw = raw_leg_z[m_i] - raw_leg_z[r_i]
+                    else:
+                        dz_u_raw = float(wlm[m_i]["z"] - wlm[r_i]["z"])
                     ratio_u = xy_u / max(0.08, L_u)
 
                     if ratio_u >= 0.94:
-                        dz_u = float(np.clip(dz_u_raw * 0.25, -0.05, 0.05))
+                        # Chân duỗi trong hình vẫn có thể đang bước tới. Đừng bóp Z còn 5 cm.
+                        if is_leg:
+                            dz_u = float(np.clip(dz_u_raw, -0.34, 0.34))
+                        else:
+                            dz_u = float(np.clip(dz_u_raw * 0.25, -0.05, 0.05))
                     else:
                         py_u = math.sqrt(max(0.0, L_u * L_u - xy_u * xy_u))
                         blend_f = float(np.clip((0.94 - ratio_u) / 0.24, 0.0, 1.0))
@@ -337,7 +349,7 @@ class DepthAnythingV2Engine:
                         prev_signs[k_sign_u] = sign_u
                         scale_u = leg_z_scale if is_leg else arm_z_scale
                         dz_u = sign_u * py_u * scale_u * (0.35 + 0.65 * blend_f)
-                        if flex_budget is not None:
+                        if flex_budget is not None and not is_leg:
                             gate_u = float(np.clip((float(l2d[m_i].get("visibility", 0.0)) - 0.32) / 0.45, 0.2, 1.0))
                             dz_u *= flex_budget * gate_u
 
@@ -347,11 +359,17 @@ class DepthAnythingV2Engine:
                     if l2d[t_i].get("visibility", 0) < 0.32:
                         continue
                     xy_l = math.hypot(wlm[t_i]["x"] - wlm[m_i]["x"], wlm[t_i]["y"] - wlm[m_i]["y"])
-                    dz_l_raw = float(wlm[t_i]["z"] - wlm[m_i]["z"])
+                    if is_leg and m_i in raw_leg_z and t_i in raw_leg_z:
+                        dz_l_raw = raw_leg_z[t_i] - raw_leg_z[m_i]
+                    else:
+                        dz_l_raw = float(wlm[t_i]["z"] - wlm[m_i]["z"])
                     ratio_l = xy_l / max(0.08, L_l)
 
                     if ratio_l >= 0.94:
-                        dz_l = float(np.clip(dz_l_raw * 0.25, -0.05, 0.05))
+                        if is_leg:
+                            dz_l = float(np.clip(dz_l_raw, -0.28, 0.28))
+                        else:
+                            dz_l = float(np.clip(dz_l_raw * 0.25, -0.05, 0.05))
                     else:
                         py_l = math.sqrt(max(0.0, L_l * L_l - xy_l * xy_l))
                         blend_l = float(np.clip((0.94 - ratio_l) / 0.24, 0.0, 1.0))
@@ -383,7 +401,7 @@ class DepthAnythingV2Engine:
                             prev_signs[k_sign_l] = sign_l
                         scale_l = leg_z_scale if is_leg else arm_z_scale
                         dz_l = sign_l * py_l * scale_l * (0.35 + 0.65 * blend_l)
-                        if flex_budget is not None:
+                        if flex_budget is not None and not is_leg:
                             gate_l = float(np.clip((float(l2d[t_i].get("visibility", 0.0)) - 0.32) / 0.45, 0.2, 1.0))
                             dz_l *= flex_budget * gate_l
 
