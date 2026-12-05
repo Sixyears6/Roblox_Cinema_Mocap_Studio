@@ -278,9 +278,17 @@ _GPU_PICK_LOCK = threading.Lock()
 
 
 
+def _is_rtx_or_nvidia(name: str) -> bool:
+
+    u = name.upper()
+
+    return any(k in u for k in ("NVIDIA", "GEFORCE", "RTX", "GTX", "QUADRO"))
+
+
+
 def pick_best_dml_device():
 
-    """Chọn card rời: card phần cứng có nhiều VRAM riêng nhất, đánh số theo DXGI như DirectML."""
+    """Chọn RTX/NVIDIA theo thứ tự DXGI. Không dùng số WMI: kiểu cũ hay trỏ nhầm card tích hợp."""
 
     global _GPU_PICK
 
@@ -304,12 +312,16 @@ def pick_best_dml_device():
 
             print(f"[GPU] DXGI #{idx}: {name} | VRAM rieng {vram // (1024 * 1024)} MB{' | phan mem' if is_sw else ''}")
 
-        # Card tích hợp chỉ có ~128 MB VRAM riêng, card rời có hàng GB; card ảo / phần mềm thường là 0.
+        # Không lấy card tích hợp khi có RTX. VRAM chỉ dùng để phá hòa nếu có nhiều card NVIDIA.
         hardware = [a for a in adapters if not a[3]]
 
-        if hardware:
+        discrete = [a for a in hardware if _is_rtx_or_nvidia(a[1])]
 
-            best = max(hardware, key=lambda a: a[2])
+        pool = discrete or hardware
+
+        if pool:
+
+            best = max(pool, key=lambda a: a[2])
 
             _GPU_PICK = (best[0], best[1])
 
@@ -317,7 +329,13 @@ def pick_best_dml_device():
 
             _GPU_PICK = (0, "DirectML GPU")
 
-        print(f"[GPU] Dung card DXGI #{_GPU_PICK[0]}: {_GPU_PICK[1]}")
+        if discrete:
+
+            print(f"[GPU] Uu tien RTX DXGI #{_GPU_PICK[0]}: {_GPU_PICK[1]} (bo qua card tich hop)")
+
+        else:
+
+            print(f"[GPU] Khong thay RTX, dung DXGI #{_GPU_PICK[0]}: {_GPU_PICK[1]}")
 
         return _GPU_PICK
 
@@ -340,11 +358,6 @@ def open_hw_video(path: str):
                 cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_D3D11,
                 cv2.CAP_PROP_HW_DEVICE, int(dev_id),
             ],
-        ),
-        (
-            "D3D11",
-            cv2.CAP_MSMF,
-            [cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_ANY],
         ),
     ]
 
