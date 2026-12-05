@@ -514,9 +514,10 @@ function applyStudioTheme(dark) {
 
   if (!loadedSceneSet) {
 
-    scene.background = new THREE.Color(isDarkTheme ? 0x1A1917 : 0xF5F2EB);
+    // Nền xám trung tính như viewport Blender.
+    scene.background = new THREE.Color(isDarkTheme ? 0x393939 : 0xD8D8D8);
 
-    floor.material.color = new THREE.Color(isDarkTheme ? 0x22201D : 0xEDE8DF);
+    floor.material.color = new THREE.Color(isDarkTheme ? 0x333333 : 0xCFCFCF);
 
   }
 
@@ -528,9 +529,9 @@ function applyStudioTheme(dark) {
 
     20,
 
-    isDarkTheme ? 0x45413A : 0xBDB6A8,
+    isDarkTheme ? 0x5A5A5A : 0xA8A8A8,
 
-    isDarkTheme ? 0x2B2824 : 0xDBD5C9
+    isDarkTheme ? 0x464646 : 0xBEBEBE
 
   );
 
@@ -7083,11 +7084,13 @@ function setBlenderToolActive(mode) {
 
     const on = k === mode;
 
-    btn.style.background = on ? 'rgba(59,130,246,0.34)' : 'transparent';
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    btn.style.background = '';
 
-    btn.style.borderColor = on ? 'rgba(96,165,250,0.65)' : 'transparent';
+    btn.style.borderColor = '';
 
-    btn.style.color = on ? '#fff' : '#d6d3cd';
+    btn.style.color = '';
 
   }
 
@@ -7675,7 +7678,8 @@ document.querySelectorAll('.insp-tab').forEach((btn) => {
 
     const targetId = btn.dataset.tab;
 
-    document.querySelectorAll('.insp-tab').forEach((b) => b.classList.toggle('active', b === btn));
+    // Tab trên thanh trên cùng và dải icon bên bảng thuộc tính cùng sáng theo data-tab.
+    document.querySelectorAll('.insp-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === targetId));
 
     document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === targetId));
 
