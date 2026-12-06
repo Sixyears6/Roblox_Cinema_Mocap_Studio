@@ -50,9 +50,11 @@ function armChain(actor, side) {
   const qClav = qOf(actor, side === 'left' ? 'leftClavicle' : 'rightClavicle');
   const qUa = qOf(actor, side === 'left' ? 'leftUpperArm' : 'rightUpperArm');
   const qLa = qOf(actor, side === 'left' ? 'leftLowerArm' : 'rightLowerArm');
-  const clavPos = new THREE.Vector3(sign * BL.clavicleOffset[0], BL.clavicleOffset[1], BL.clavicleOffset[2]);
-  const armRest = new THREE.Vector3(sign * BL.upperArmRestOffset[0], BL.upperArmRestOffset[1], BL.upperArmRestOffset[2]);
-  const shoulder = clavPos.clone().add(armRest.applyQuaternion(qClav));
+  const shoulder = new THREE.Vector3(
+    sign * (BL.clavicleOffset[0] + BL.upperArmRestOffset[0]),
+    0.46,
+    BL.clavicleOffset[2] + BL.upperArmRestOffset[2]
+  );
   const qUaW = qClav.clone().multiply(qUa);
   const elbow = shoulder.clone().add(new THREE.Vector3(0, -UPPER_LEN, 0).applyQuaternion(qUaW));
   const qLaW = qUaW.clone().multiply(qLa);
@@ -151,7 +153,7 @@ function solveSoftArmToWrist(chain, targetWrist, poleHint, side) {
     DOWN,
     elbow.clone().sub(chain.shoulder).normalize().applyQuaternion(invClav),
     FWD,
-    pole.clone().applyQuaternion(invClav)
+    pole.clone().negate().applyQuaternion(invClav)
   );
   qUpper = clampSwingTwist(qUpper, uaLim.axis, uaLim.maxSwingRad, uaLim.minTwistRad, uaLim.maxTwistRad);
 

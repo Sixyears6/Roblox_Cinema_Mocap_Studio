@@ -2246,14 +2246,7 @@ function postScanStabilizeAllActors() {
     for (const a of (fr.actors || [])) actorIds.add(a.id);
   }
   for (const aid of actorIds) {
-    // Pass 1: Anatomical arm humanization (skipped for SMPL frames)
-    let prevArm = null;
-    for (const fr of capturedFrames) {
-      if (fr.cut) prevArm = null;
-      const a = (fr.actors || []).find((x) => x.id === aid);
-      if (!a || a.poseSource === 'smpl' || a.source === 'smpl') continue;
-      prevArm = humanizeActorArms(a, fr, prevArm);
-    }
+    // Pass 1 skipped: rig_solver.js already solves arm poles; manual human_arms button remains in Post-process tab.
     // Pass 2: 2-round Quaternion SLERP Despiker (kills 55-120 deg 1-frame snaps)
     for (let pass = 0; pass < 2; pass++) {
       for (let i = 1; i < capturedFrames.length - 1; i++) {

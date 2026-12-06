@@ -488,27 +488,28 @@ function solveTwoBoneLimb(pA, pB, pC, parentWorldQuat, opts = {}) {
 
   const vU_local = vU_world.clone().normalize().applyQuaternion(invParent).normalize();
 
-  // Compute zero-twist fallback front axis from swing or transported previous pole
+  // Base zero-twist front axis (+Z = mặt Đỏ FRONT)
+  const qSwing0 = zeroTwistSwing(DOWN_VEC, vU_local);
+  const zeroTwistPole = FWD_VEC.clone().applyQuaternion(qSwing0);
+  zeroTwistPole.addScaledVector(vU_local, -zeroTwistPole.dot(vU_local));
+  if (zeroTwistPole.lengthSq() < 1e-6) zeroTwistPole.set(0, 0, 1);
+  zeroTwistPole.normalize();
+
   let priorPole = null;
   if (lastPoleLocal && lastPoleLocal.lengthSq() > 1e-6) {
     priorPole = lastPoleLocal.clone().addScaledVector(vU_local, -lastPoleLocal.dot(vU_local));
     if (priorPole.lengthSq() < 1e-6) priorPole = null;
     else priorPole.normalize();
   }
-  if (!priorPole) {
-    if (poleWorldHint && poleWorldHint.lengthSq() > 1e-6) {
-      const pLocal = poleWorldHint.clone().applyQuaternion(invParent);
-      // Keep the measured elbow side. Flipping -Z to +Z locked both arms onto the same front hinge.
-      pLocal.addScaledVector(vU_local, -pLocal.dot(vU_local));
-      if (pLocal.lengthSq() > 1e-5) priorPole = pLocal.normalize();
-    }
+  if (!priorPole && poleWorldHint && poleWorldHint.lengthSq() > 1e-6) {
+    const pLocal = poleWorldHint.clone().applyQuaternion(invParent);
+    // FIX #1a: poleWorldHint của tay trỏ ra sau khuỷu (-Z), cần đảo dấu để khớp FWD_VEC (+Z)
+    if (!isLeg) pLocal.negate();
+    pLocal.addScaledVector(vU_local, -pLocal.dot(vU_local));
+    if (pLocal.lengthSq() > 1e-5) priorPole = pLocal.normalize();
   }
-  if (!priorPole) {
-    const qSwing0 = zeroTwistSwing(DOWN_VEC, vU_local);
-    priorPole = FWD_VEC.clone().applyQuaternion(qSwing0);
-    priorPole.addScaledVector(vU_local, -priorPole.dot(vU_local));
-    if (priorPole.lengthSq() < 1e-6) priorPole.set(0, 0, 1);
-    priorPole.normalize();
+  if (!priorPole || (isLeg && priorPole.z < 0.25)) {
+    priorPole = zeroTwistPole.clone();
   }
 
   let poleRef = priorPole.clone();
@@ -523,36 +524,49 @@ function solveTwoBoneLimb(pA, pB, pC, parentWorldQuat, opts = {}) {
       bendRad = Math.acos(clamp(uN.dot(lN), -1, 1));
       const bendDeg = (bendRad * 180) / Math.PI;
 
-      if (chord.lengthSq() > 1e-5 && bendDeg > 4) {
+      const minBendForPole = isLeg ? 18 : 10;
+      if (chord.lengthSq() > 1e-5 && bendDeg > minBendForPole) {
         const chordN = chord.clone().normalize();
         const ab = new THREE.Vector3().subVectors(midPt, pA);
         const geomWorld = ab.clone().addScaledVector(chordN, -ab.dot(chordN));
-        // Arm hinge follows the measured elbow. Do not mirror it to +Z.
+        // FIX #1b: Khuỷu tay lồi về SAU (-Z), phải đảo dấu để geomWorld trỏ về mặt TRƯỚC (+Z)
+        if (!isLeg) geomWorld.negate();
+
         if (geomWorld.lengthSq() > 1e-6) {
           const geomLocal = geomWorld.applyQuaternion(invParent);
           geomLocal.addScaledVector(vU_local, -geomLocal.dot(vU_local));
           if (geomLocal.lengthSq() > 1e-6) {
             geomLocal.normalize();
-            const wGeom = smoothstep((bendDeg - 5) / 17);
-            // Keep pole hemisphere consistent with priorPole if nearly opposite during noisy near-straight frames
-            if (geomLocal.dot(priorPole) < -0.35 && bendDeg < 34) {
-              // stay smooth unless genuine clear bend
-              poleRef.copy(priorPole);
-            } else {
-              poleRef.lerpVectors(priorPole, geomLocal, wGeom);
-              poleRef.addScaledVector(vU_local, -poleRef.dot(vU_local));
-              if (poleRef.lengthSq() < 1e-6) poleRef.copy(priorPole);
-              else poleRef.normalize();
+            // FIX #2: Chân chỉ chấp nhận hướng gối về trước, không xoay ngang 90 độ khi đứng thẳng
+            const validGeom = isLeg ? (geomLocal.z > 0.25) : true;
+            if (validGeom) {
+              const wGeom = isLeg
+                ? smoothstep((bendDeg - 18) / 24)
+                : smoothstep((bendDeg - 10) / 20);
+              if (geomLocal.dot(priorPole) < -0.35 && bendDeg < 38) {
+                poleRef.copy(priorPole);
+              } else {
+                poleRef.lerpVectors(priorPole, geomLocal, wGeom);
+                poleRef.addScaledVector(vU_local, -poleRef.dot(vU_local));
+                if (poleRef.lengthSq() < 1e-6) poleRef.copy(priorPole);
+                else poleRef.normalize();
+              }
             }
           }
         }
+      } else if (isLeg) {
+        // Khi chân đứng thẳng (<18°), kéo mượt về zeroTwistPole để mặt Đỏ (F) luôn hướng ra trước
+        poleRef.lerpVectors(priorPole, zeroTwistPole, 0.35).normalize();
       }
     }
   }
 
   let qUpper = aimWithPole(DOWN_VEC, vU_local, FWD_VEC, poleRef, priorPole);
   const upLim = isLeg ? rigConfig.anatomicalLimits.leftUpperLeg : rigConfig.anatomicalLimits.leftUpperArm;
-  qUpper = clampSwingTwist(qUpper, upLim.axis, upLim.maxSwingRad, upLim.minTwistRad, upLim.maxTwistRad);
+  // Kẹp twist chặt hơn cho đùi (±28°) và cánh tay (±65°) để chống lật mặt B/L/R ra trước
+  const minTw = isLeg ? Math.max(upLim.minTwistRad, -0.50) : Math.max(upLim.minTwistRad, -1.15);
+  const maxTw = isLeg ? Math.min(upLim.maxTwistRad, 0.50) : Math.min(upLim.maxTwistRad, 1.15);
+  qUpper = clampSwingTwist(qUpper, upLim.axis, upLim.maxSwingRad, minTw, maxTw);
 
   const outPoleLocal = FWD_VEC.clone().applyQuaternion(qUpper).normalize();
 
@@ -569,13 +583,11 @@ function solveTwoBoneLimb(pA, pB, pC, parentWorldQuat, opts = {}) {
   const vL_inUpper = vL_world.clone().normalize().applyQuaternion(qUpperWorld.clone().invert()).normalize();
 
   if (isLeg) {
-    // Knee flexes backward (-Z in upperLeg local space)
     if (vL_inUpper.z > 0.12) {
       vL_inUpper.z = 0.12;
       vL_inUpper.normalize();
     }
   } else {
-    // Continuous anatomical elbow clamp: prevent backward hyperextension without discontinuous Z teleport.
     if (vL_inUpper.z < -0.22) {
       vL_inUpper.z = -0.22;
       vL_inUpper.normalize();
@@ -584,7 +596,6 @@ function solveTwoBoneLimb(pA, pB, pC, parentWorldQuat, opts = {}) {
 
   bendRad = Math.acos(clamp(DOWN_VEC.dot(vL_inUpper), -1, 1));
   if (!isLeg) {
-    // Clamp elbow flexion strictly to [0, 150] degrees
     const maxElbowRad = (150 * Math.PI) / 180;
     if (bendRad > maxElbowRad) {
       bendRad = maxElbowRad;
@@ -1251,10 +1262,10 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
       wlm, lm2d, vis, wrIdx, pnkIdx, idxIdx, sign, qPreLowerWorld, handSig, extremityBudget, zScale
     );
 
-    if (hasLA && extremityBudget > 0.05) {
+    if (hasLA && extremityBudget > 0.05 && vis(pnkIdx) >= 0.55 && vis(idxIdx) >= 0.55) {
       const { twistAngle } = swingTwistDecompose(qHandTarget, DOWN_VEC);
       if (Math.abs(twistAngle) > 0.08) {
-        const share = clamp(twistAngle * 0.55, -1.39, 1.39);
+        const share = clamp(twistAngle * 0.25, -0.55, 0.55);
         const qForearmTwist = new THREE.Quaternion().setFromAxisAngle(DOWN_VEC, share);
         qLowerArmTarget = clampSwingTwist(qLowerArmTarget.clone().multiply(qForearmTwist), DOWN_VEC, 2.68, -1.40, 1.40);
         const qPostLowerWorld = qClavWorld.clone().multiply(qUpperArmTarget).multiply(qLowerArmTarget);

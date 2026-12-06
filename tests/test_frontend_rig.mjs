@@ -1121,7 +1121,7 @@ test('Phase 3 regression: flat 69-float SMPL body_pose, non-unit aimWithPole pol
     return Math.sqrt((p.x * p.x) / (TE.rx * TE.rx) + (y * y) / (TE.ry * TE.ry) + (p.z * p.z) / (TE.rz * TE.rz));
   };
   const minArmDist = (a) => {
-    const sh = new THREE.Vector3(BL.clavicleOffset[0] + BL.upperArmRestOffset[0], BL.clavicleOffset[1] + BL.upperArmRestOffset[1], 0);
+    const sh = new THREE.Vector3(BL.clavicleOffset[0] + BL.upperArmRestOffset[0], 0.46, 0);
     const el = sh.clone().add(new THREE.Vector3(0, -BL.UPPER_ARM_LEN, 0).applyQuaternion(a.quats.leftUpperArm));
     const wr = el.clone().add(new THREE.Vector3(0, -BL.LOWER_ARM_LEN, 0).applyQuaternion(a.quats.leftUpperArm.clone().multiply(a.quats.leftLowerArm)));
     let m = 2.0;
