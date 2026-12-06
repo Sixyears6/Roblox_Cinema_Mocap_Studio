@@ -2982,7 +2982,8 @@ function renderInterpolatedRtmFrame(tSec) {
 
   const gap = f1 ? (f1.t - f0.t) : 99;
 
-  const canBlend = Boolean(f1 && !f1.cut && gap > 0.001 && gap <= 0.45 && tSec >= f0.t);
+  // 12 fps samples are ~0.08s apart. Blending those gaps made a low-frame video look fluid.
+  const canBlend = Boolean(f1 && !f1.cut && gap > 0.001 && gap <= 0.05 && tSec >= f0.t);
 
   const u = canBlend ? clamp((tSec - f0.t) / gap, 0, 1) : 0;
 
