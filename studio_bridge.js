@@ -144,6 +144,12 @@ export function attachRigHierarchy19(actor, ThreeNs = THREE) {
   }
 
   // Insert leftClavicle & rightClavicle between upperTorso and upperArms preserving world rest positions
+  const savedUpperQ = rig.upperTorso.quaternion.clone();
+  const savedLowerQ = rig.lowerTorso ? rig.lowerTorso.quaternion.clone() : null;
+  rig.upperTorso.quaternion.set(0, 0, 0, 1);
+  if (rig.lowerTorso) rig.lowerTorso.quaternion.set(0, 0, 0, 1);
+  rig.upperTorso.updateMatrixWorld(true);
+
   const insertClavicle = (clavKey, uaKey, sign) => {
     if (!rig[uaKey]) {
       rig[uaKey] = new T.Group();
@@ -166,6 +172,10 @@ export function attachRigHierarchy19(actor, ThreeNs = THREE) {
   };
   insertClavicle('leftClavicle', 'leftUpperArm', 1);
   insertClavicle('rightClavicle', 'rightUpperArm', -1);
+
+  rig.upperTorso.quaternion.copy(savedUpperQ);
+  if (rig.lowerTorso && savedLowerQ) rig.lowerTorso.quaternion.copy(savedLowerQ);
+  rig.upperTorso.updateMatrixWorld(true);
 
   // Ensure lower arms/legs exist and insert distal hand/foot joints (moving tip placeholder cubes onto them)
   const ensureDistal = (parentKey, childKey, yOffset) => {

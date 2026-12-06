@@ -369,36 +369,14 @@ export function createSkeletonHierarchy(ThreeNs = THREE, slotIndex = 0) {
 
 export function computeScapulaFollow(rig) {
   const out = { clavLocL: [0, 0, 0], clavLocR: [0, 0, 0] };
-  if (!rig?.leftUpperArm || !rig?.rightUpperArm) return out;
-
-  const sides = [
-    { clavKey: 'leftClavicle', armKey: 'leftUpperArm', outKey: 'clavLocL', sign: 1 },
-    { clavKey: 'rightClavicle', armKey: 'rightUpperArm', outKey: 'clavLocR', sign: -1 },
-  ];
-
-  for (const { clavKey, armKey, outKey, sign } of sides) {
-    const qClav = rig[clavKey]?.quaternion || ID_QUAT;
-    const qArm = rig[armKey].quaternion || ID_QUAT;
-    _qA.copy(qClav).multiply(qArm);
-    _vA.copy(DOWN_VEC).applyQuaternion(_qA);
-
-    const raise = clamp(_vA.y, 0, 1);
-    const reachOut = clamp(sign * _vA.x, 0, 1);
-    const reachFwd = clamp(_vA.z, -0.35, 1);
-
-    let ox = sign * (reachOut * 0.01 - raise * 0.012);
-    let oy = raise * 0.018;
-    let oz = reachFwd * 0.018;
-
-    const dist = Math.hypot(ox, oy, oz);
-    if (dist > 0.018) {
-      const s = 0.018 / dist;
-      ox *= s; oy *= s; oz *= s;
+  if (!rig) return out;
+  for (const armKey of ['leftUpperArm', 'rightUpperArm']) {
+    const arm = rig[armKey];
+    if (!arm) continue;
+    const rp = arm.userData?.restPos;
+    if (Array.isArray(rp) && rp.length === 3 && rp.every(Number.isFinite)) {
+      arm.position.set(rp[0], rp[1], rp[2]);
     }
-
-    const rp = rig[armKey].userData?.restPos || [sign * 0.23, -0.08, 0];
-    rig[armKey].position.set(rp[0] + ox, rp[1] + oy, rp[2] + oz);
-    out[outKey] = [Number(ox.toFixed(4)), Number(oy.toFixed(4)), Number(oz.toFixed(4))];
   }
   return out;
 }
@@ -1251,12 +1229,9 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
     elevRad *= clavBudget;
     protractRad *= clavBudget;
 
-    const qProtract = new THREE.Quaternion().setFromAxisAngle(UP_VEC, -sign * protractRad);
-    const qElev = new THREE.Quaternion().setFromAxisAngle(FWD_VEC, sign * elevRad);
-    const qClavTarget = qProtract.multiply(qElev);
-    adaptiveSlerp(Q[clavKey], qClavTarget, alpha, snapInstant);
-
-    const qClavWorld = qUpperWorld.clone().multiply(Q[clavKey]);
+    // Khóa xương đòn cho mesh khối R15 để khớp vai luôn bám sát thân trên
+    Q[clavKey].set(0, 0, 0, 1);
+    const qClavWorld = qUpperWorld.clone();
     const poleSig = sig?.poles?.[poleSlot] ? sanitizeVec3(sig.poles[poleSlot], [0, 0, -1]) : null;
     const armRes = solveTwoBoneLimb(shPos, elUse, wrUse, qClavWorld, {
       isLeg: false,

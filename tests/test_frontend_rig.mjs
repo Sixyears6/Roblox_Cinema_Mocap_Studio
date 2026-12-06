@@ -528,7 +528,7 @@ test('AC1: Boundary poses produce finite unit quaternions, zero NaN/Inf, and ind
     solveSingleActorPose(aClav, lmClav.wlm, lmClav.lm2d, {
       alpha: 1.0, snapInstant: true, zScale: 1.0, rigSignals: scClav.rigSignals,
     });
-    assert.ok(aClav.quats.leftClavicle.angleTo(ID_QUAT) > 0.05, 'leftClavicle should shrug/protract');
+    assert.ok(aClav.quats.leftClavicle.angleTo(ID_QUAT) < 1e-4, 'leftClavicle is locked to identity for R15 block mesh');
     if (typeof computeScapulaFollow === 'function' && aClav.rig?.leftUpperArm) {
       computeScapulaFollow(aClav.rig);
       const rest = aClav.rig.leftUpperArm.userData?.restPos;

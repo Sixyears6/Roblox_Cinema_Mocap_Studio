@@ -386,9 +386,27 @@ COCO_TO_MP = {
 }
 
 def filter_valid_bboxes(bboxes, w, h, max_actors=4):
-    """Drop tiny corner channel watermarks/avatars and sort by prominent size."""
-    valid = filter_valid_detections(bboxes, w, h, max_actors=max_actors)
-    return [b for b, _sc in valid[:max_actors]]
+    """Drop tiny corner channel watermarks/avatars, nested ghost boxes (IoA > 0.70), and sort by prominent size."""
+    valid = filter_valid_detections(bboxes, w, h, max_actors=max_actors * 2)
+    kept = []
+    for b, _sc in valid:
+        bx1, by1, bx2, by2 = b
+        b_area = max(1e-6, (bx2 - bx1) * (by2 - by1))
+        nested = False
+        for kb in kept:
+            ix1, iy1 = max(bx1, kb[0]), max(by1, kb[1])
+            ix2, iy2 = min(bx2, kb[2]), min(by2, kb[3])
+            if ix2 > ix1 and iy2 > iy1:
+                inter = (ix2 - ix1) * (iy2 - iy1)
+                k_area = max(1e-6, (kb[2] - kb[0]) * (kb[3] - kb[1]))
+                if inter / min(b_area, k_area) > 0.70:
+                    nested = True
+                    break
+        if not nested:
+            kept.append(b)
+            if len(kept) >= max_actors:
+                break
+    return kept
 
 def run_rtmw3d_on_bgr(
     det_model,
@@ -809,6 +827,8 @@ def analyze_media_bytes(
             cut_diff = float(np.mean(np.abs(tiny.astype(np.float32) - prev_tiny.astype(np.float32)))) if prev_tiny is not None else 99.0
             hist_dist = (1.0 - float(cv2.compareHist(prev_hist, cur_hist, cv2.HISTCMP_CORREL))) if prev_hist is not None else 1.0
             is_cut = (i == 0) or (cut_diff > 20.0) or (hist_dist > 0.28)
+            if is_cut and i > 0 and actor_tracker is not None:
+                actor_tracker.reset()
             prev_tiny = tiny
             prev_hist = cur_hist
 

@@ -30,12 +30,13 @@ def _pearson(pairs: list) -> float:
 
 
 class DepthAnythingV2Engine:
-    def __init__(self, model_path: Path, use_dml: bool = True, device_id: int = 1, input_size: int = 252, crop_depth: bool = True):
+    def __init__(self, model_path: Path, use_dml: bool = True, device_id: int = 1, input_size: int = 252, crop_depth: bool = True, experimental_depth_fusion: bool = False):
         self.model_path = Path(model_path)
         self.input_size = input_size
         # Chạy thêm độ sâu trên vùng cắt quanh từng người: cả khung bị bóp còn 252px thì
         # cánh tay chỉ còn vài pixel, quyết định tay trước/sau thân dễ nhiễu.
         self.crop_depth = crop_depth
+        self.experimental_depth_fusion = bool(experimental_depth_fusion)
         self.lock = threading.Lock()
         self.session = None
         self.input_name = "pixel_values"
@@ -151,10 +152,80 @@ class DepthAnythingV2Engine:
                 return self._sample_fg_depth(cmap, (nx - bx0) / max(1e-6, bx1 - bx0), (ny - by0) / max(1e-6, by1 - by0), radius)
         return self._sample_fg_depth(full_dmap, nx, ny, radius)
 
-    def fuse_sequence_depth(self, frames: list, frames_bgr: list, max_actors: int = 4, learned_depth_cfg: dict = None) -> list:
+    def _estimate_actor_z_sep(self, frames: list, frames_bgr: list, max_actors: int = 4, learned_depth_cfg: dict = None) -> list:
+        """Estimate only relative actor-to-actor Z separation without overwriting limb Z signs."""
+        cfg = learned_depth_cfg or {}
+        z_depth_gain = float(cfg.get("depth_gain", 0.85))
+        if not math.isfinite(z_depth_gain):
+            z_depth_gain = 0.85
+        z_hold = float(np.clip(float(cfg.get("z_smooth", 0.65) if math.isfinite(float(cfg.get("z_smooth", 0.65))) else 0.65), 0.15, 0.92))
+        cached_dmap = None
+        smooth_actor_z = {}
+        for idx, fr in enumerate(frames):
+            wlms = fr.get("worldLandmarks") or []
+            l2ds = fr.get("landmarks") or []
+            if not wlms:
+                continue
+            if self.ready and idx < len(frames_bgr):
+                if cached_dmap is None or fr.get("cut") or (idx % 2 == 0):
+                    raw_d = self.infer_depth_map(frames_bgr[idx])
+                    if raw_d is not None and np.isfinite(raw_d).any():
+                        cached_dmap = np.nan_to_num(raw_d, nan=0.5, posinf=1.0, neginf=0.0)
+                    else:
+                        cached_dmap = None
+            dmap = cached_dmap
+            d_mid, d_spread = 0.0, 1.0
+            if dmap is not None:
+                d_lo = float(np.percentile(dmap, 15))
+                d_hi = float(np.percentile(dmap, 95))
+                d_spread = max(1e-4, (d_hi - d_lo) * 0.5)
+                d_mid = 0.5 * (d_lo + d_hi)
+            fr["actor_z_sep"] = []
+            for a_slot in range(min(len(wlms), max_actors)):
+                wlm, l2d = wlms[a_slot], l2ds[a_slot]
+                torso_pts = [i for i in (11, 12, 23, 24) if l2d[i].get("visibility", 0) >= 0.32]
+                target_shift_z = 0.0
+                if dmap is not None and torso_pts:
+                    tx = float(np.mean([l2d[i]["x"] for i in torso_pts]))
+                    ty = float(np.mean([l2d[i]["y"] for i in torso_pts]))
+                    d_torso = self._sample_fg_depth(dmap, tx, ty, radius=4)
+                    if math.isfinite(d_torso):
+                        norm_rel = float(np.clip((d_torso - d_mid) / d_spread, -1.5, 1.5))
+                        target_shift_z = -norm_rel * z_depth_gain
+                if fr.get("cut") or a_slot not in smooth_actor_z:
+                    smooth_actor_z[a_slot] = target_shift_z
+                else:
+                    smooth_actor_z[a_slot] = smooth_actor_z[a_slot] * z_hold + target_shift_z * (1.0 - z_hold)
+                shift_z = smooth_actor_z[a_slot]
+                fr["actor_z_sep"].append(round(shift_z, 4))
+                for i in range(len(wlm)):
+                    zi = float(wlm[i].get("z", 0.0))
+                    if not math.isfinite(zi):
+                        zi = 0.0
+                    wlm[i]["z"] = round(zi + shift_z, 4)
+                    l2d[i]["z"] = wlm[i]["z"]
+                # Keep hand/foot extremities anatomically bounded near wrist/ankle
+                for base_i, ext_idxs, max_d in ((15, (17, 19, 21), 0.18), (16, (18, 20, 22), 0.18), (27, (29, 31), 0.24), (28, (30, 32), 0.24)):
+                    if base_i < len(wlm):
+                        bz = float(wlm[base_i]["z"])
+                        for ei in ext_idxs:
+                            if ei < len(wlm):
+                                dz_e = float(wlm[ei]["z"]) - bz
+                                if abs(dz_e) > max_d:
+                                    wlm[ei]["z"] = round(bz + max(-max_d, min(max_d, dz_e)), 4)
+                                    l2d[ei]["z"] = wlm[ei]["z"]
+        return frames
+
+    def fuse_sequence_depth(self, frames: list, frames_bgr: list, max_actors: int = 4, learned_depth_cfg: dict = None, experimental_depth_fusion: bool | None = None) -> list:
         if not frames:
             self.last_depth_stats = None
             return frames
+        use_exp = self.experimental_depth_fusion if experimental_depth_fusion is None else bool(experimental_depth_fusion)
+        if not use_exp:
+            self.last_depth_stats = {"mode": "actor_z_sep_only", "samples": 0}
+            return stabilize_arm_depth_kalman(
+                self._estimate_actor_z_sep(frames, frames_bgr, max_actors=max_actors, learned_depth_cfg=learned_depth_cfg)
+            )
 
         per_actor_samples = [
             {
@@ -231,7 +302,11 @@ class DepthAnythingV2Engine:
             refreshed = False
             if self.ready and idx < len(frames_bgr):
                 if cached_dmap is None or fr.get("cut") or (idx % 2 == 0):
-                    cached_dmap = self.infer_depth_map(frames_bgr[idx])
+                    raw_d = self.infer_depth_map(frames_bgr[idx])
+                    if raw_d is not None and np.isfinite(raw_d).any():
+                        cached_dmap = np.nan_to_num(raw_d, nan=0.5, posinf=1.0, neginf=0.0)
+                    else:
+                        cached_dmap = None
                     cached_crops = {}
                     refreshed = True
             dmap = cached_dmap
@@ -300,7 +375,10 @@ class DepthAnythingV2Engine:
                     if i < len(wlm)
                 }
                 for i in range(len(wlm)):
-                    wlm[i]["z"] = round(float(wlm[i]["z"]) * 0.65 + shift_z, 4)
+                    zi = float(wlm[i].get("z", 0.0))
+                    if not math.isfinite(zi):
+                        zi = 0.0
+                    wlm[i]["z"] = round(zi * 0.65 + shift_z, 4)
                     l2d[i]["z"] = wlm[i]["z"]
 
                 for r_i, m_i, t_i, def_u, def_l in LIMB_CHAINS:
@@ -497,3 +575,108 @@ class DepthAnythingV2Engine:
         }
 
         return frames
+
+
+
+class ArmDepthKalman1D:
+    """1D constant-velocity Kalman filter on joint Z with bone-length constraint."""
+
+    def __init__(self, init_z: float = 0.0):
+        self.z = float(init_z)
+        self.vz = 0.0
+        self.p00 = 0.05
+        self.p01 = 0.0
+        self.p11 = 0.50
+
+    def step(self, meas_z: float, dt: float, confidence: float, q_pos: float = 0.008, q_vel: float = 0.12) -> float:
+        dt = max(1e-3, min(0.5, float(dt)))
+        z_pred = self.z + self.vz * dt
+        p00 = self.p00 + dt * (self.p01 + self.p01) + dt * dt * self.p11 + q_pos * dt
+        p01 = self.p01 + dt * self.p11
+        p11 = self.p11 + q_vel * dt
+
+        conf = max(0.08, min(1.0, float(confidence)))
+        r_meas = 0.004 / (conf * conf)
+
+        s = p00 + r_meas
+        k0 = p00 / max(1e-9, s)
+        k1 = p01 / max(1e-9, s)
+        innov = float(meas_z) - z_pred
+
+        self.z = z_pred + k0 * innov
+        self.vz = self.vz + k1 * innov
+        self.p00 = (1.0 - k0) * p00
+        self.p01 = (1.0 - k0) * p01
+        self.p11 = p11 - k1 * p01
+        return self.z
+
+
+def stabilize_arm_depth_kalman(
+    frames: list,
+    upper_len: float = 0.27,
+    lower_len: float = 0.25,
+) -> list:
+    """Stabilize arm Z-depth via 1D Kalman + fixed R15 bone-length constraint (UpperArm + LowerArm = const).
+
+    When low frame rate causes arm keypoint confidence drops, preserves raised-arm 2D profile
+    without collapsing into negative Z.
+    """
+    if not frames:
+        return frames
+
+    filters: dict[tuple[int, int], ArmDepthKalman1D] = {}
+    prev_t = None
+
+    for i, fr in enumerate(frames):
+        t_cur = float(fr.get("t", i * (1.0 / 12.0)))
+        dt = (t_cur - prev_t) if (prev_t is not None and not fr.get("cut")) else (1.0 / 12.0)
+        if dt <= 0.0:
+            dt = 1.0 / 12.0
+        prev_t = t_cur
+
+        if fr.get("cut"):
+            filters.clear()
+
+        wlms = fr.get("worldLandmarks") or []
+        l2ds = fr.get("landmarks") or []
+        actor_ids = fr.get("actor_ids")
+
+        for a_idx, (wlm, l2d) in enumerate(zip(wlms, l2ds)):
+            aid = int(actor_ids[a_idx]) if (isinstance(actor_ids, list) and a_idx < len(actor_ids)) else a_idx
+            for sh_i, el_i, wr_i in ((11, 13, 15), (12, 14, 16)):
+                if wr_i >= len(wlm) or wr_i >= len(l2d):
+                    continue
+                for parent_i, child_i, seg_len in ((sh_i, el_i, upper_len), (el_i, wr_i, lower_len)):
+                    pz = float(wlm[parent_i].get("z", 0.0))
+                    cz = float(wlm[child_i].get("z", 0.0))
+                    if not (math.isfinite(pz) and math.isfinite(cz)):
+                        continue
+                    conf = float(l2d[child_i].get("visibility", 0.0))
+                    dx = float(wlm[child_i].get("x", 0.0)) - float(wlm[parent_i].get("x", 0.0))
+                    dy = float(wlm[child_i].get("y", 0.0)) - float(wlm[parent_i].get("y", 0.0))
+                    xy_dist = math.hypot(dx, dy)
+                    max_dz = math.sqrt(max(0.0, seg_len * seg_len - min(xy_dist, seg_len) ** 2))
+
+                    raised_2d = float(l2d[child_i].get("y", 1.0)) <= float(l2d[sh_i].get("y", 0.5)) + 0.05
+                    meas_z = cz
+                    if conf < 0.55:
+                        if raised_2d and meas_z - pz > 0.10:
+                            meas_z = pz - min(max_dz, 0.08)
+                        elif abs(meas_z - pz) > seg_len:
+                            sign = -1.0 if meas_z <= pz else 1.0
+                            meas_z = pz + sign * max_dz
+
+                        key = (aid, child_i)
+                        if key not in filters:
+                            filters[key] = ArmDepthKalman1D(meas_z)
+                        else:
+                            meas_z = filters[key].step(meas_z, dt=dt, confidence=conf)
+
+                        dz_bounded = max(-max_dz - 0.04, min(max_dz + 0.04, meas_z - pz))
+                        wlm[child_i]["z"] = round(pz + dz_bounded, 4)
+                        l2d[child_i]["z"] = wlm[child_i]["z"]
+                    else:
+                        key = (aid, child_i)
+                        filters[key] = ArmDepthKalman1D(cz)
+
+    return frames
