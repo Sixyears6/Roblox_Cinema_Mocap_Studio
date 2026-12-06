@@ -1,0 +1,82 @@
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+TESTS_DIR = Path(__file__).resolve().parent
+ROOT_DIR = TESTS_DIR.parent
+
+
+def _run_suite(name: str, cmd: list[str], ac_label: str) -> dict:
+    print(f"\n{'=' * 72}")
+    print(f"[RUN] {name} ({ac_label})")
+    print(f"      CMD: {' '.join(cmd)}")
+    print("=" * 72)
+    t0 = time.time()
+    cp = subprocess.run(cmd, cwd=str(ROOT_DIR))
+    dt = round(time.time() - t0, 2)
+    passed = cp.returncode == 0
+    status = "PASS" if passed else f"FAIL (rc={cp.returncode})"
+    print(f"[{status}] {name} finished in {dt:.2f}s")
+    return {
+        "name": name,
+        "ac": ac_label,
+        "passed": passed,
+        "returncode": cp.returncode,
+        "elapsed_sec": dt,
+    }
+
+
+def main() -> int:
+    py = sys.executable
+    suites = [
+        (
+            "Frontend Rig & Retargeting (Node.js ESM)",
+            ["node", "--test", str(TESTS_DIR / "test_frontend_rig.mjs")],
+            "AC1, AC2, AC5",
+        ),
+        (
+            "Backend AI Pipeline (unittest)",
+            [py, "-m", "unittest", "-v", str(TESTS_DIR / "test_backend_ai.py")],
+            "AC6 Backend",
+        ),
+        (
+            "Blender 5.3 Compatibility & .blend Integrity (unittest)",
+            [py, "-m", "unittest", "-v", str(TESTS_DIR / "test_blender_compat.py")],
+            "AC3, AC4",
+        ),
+        (
+            "E2E Studio Browser & Hardware Resource Bounds (unittest)",
+            [py, "-m", "unittest", "-v", str(TESTS_DIR / "test_e2e_and_resources.py")],
+            "AC6 E2E, AC7",
+        ),
+        (
+            "Challenger Regressions — Frontend/Export (Node.js ESM)",
+            ["node", "--test", str(TESTS_DIR / "test_challenger_regressions.mjs")],
+            "Regressions AC1-AC5",
+        ),
+        (
+            "Challenger Regressions — Backend/Blender (unittest)",
+            [py, "-m", "unittest", "-v", str(TESTS_DIR / "test_challenger_regressions.py")],
+            "Regressions AC3-AC6",
+        ),
+    ]
+
+    results = [_run_suite(name, cmd, ac) for name, cmd, ac in suites]
+
+    print(f"\n{'=' * 72}")
+    print("ROBLOX CINEMA MOCAP STUDIO — TEST SUITE SUMMARY")
+    print("=" * 72)
+    all_ok = True
+    for r in results:
+        tag = "PASS" if r["passed"] else "FAIL"
+        if not r["passed"]:
+            all_ok = False
+        print(f"  [{tag:4s}] {r['name']} ({r['ac']}) — {r['elapsed_sec']:.2f}s")
+    print("=" * 72)
+    print(f"OVERALL: {'ALL SUITES PASSED' if all_ok else 'SOME SUITES FAILED'}")
+    return 0 if all_ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

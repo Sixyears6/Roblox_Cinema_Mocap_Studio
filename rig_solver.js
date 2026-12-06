@@ -400,8 +400,9 @@ function adaptiveSlerp(curQ, targetQ, baseAlpha, snapInstant = false) {
   const diff = curQ.angleTo(tgt);
   let dynamicAlpha = baseAlpha;
   if (diff < 0.05) dynamicAlpha = baseAlpha * 0.55;
-  else if (diff > 0.35) dynamicAlpha = clamp(baseAlpha + diff * 0.65, baseAlpha, 0.96);
-  else dynamicAlpha = clamp(baseAlpha + diff * 0.35, baseAlpha, 0.92);
+  else if (diff > 1.15) dynamicAlpha = clamp(baseAlpha * 0.72, 0.22, 0.58);
+  else if (diff > 0.35) dynamicAlpha = clamp(baseAlpha + diff * 0.55, baseAlpha, 0.90);
+  else dynamicAlpha = clamp(baseAlpha + diff * 0.32, baseAlpha, 0.88);
   curQ.slerp(tgt, dynamicAlpha);
   curQ.normalize();
 }
@@ -544,7 +545,7 @@ function solveTwoBoneLimb(pA, pB, pC, parentWorldQuat, opts = {}) {
             geomLocal.normalize();
             const wGeom = clamp((bendDeg - 5) / 15, 0, 1);
             // Keep pole hemisphere consistent with priorPole if nearly opposite during noisy near-straight frames
-            if (geomLocal.dot(priorPole) < -0.5 && bendDeg < 18) {
+            if (geomLocal.dot(priorPole) < -0.35 && bendDeg < 34) {
               // stay smooth unless genuine clear bend
               poleRef.copy(priorPole);
             } else {
@@ -587,10 +588,9 @@ function solveTwoBoneLimb(pA, pB, pC, parentWorldQuat, opts = {}) {
       vL_inUpper.normalize();
     }
   } else {
-    // Hinge follows the wrist. Only a deep backward break is folded back;
-    // a -0.15 lock made both elbows share one stiff front bend.
-    if (vL_inUpper.z < -0.55) {
-      vL_inUpper.z = 0.12;
+    // Continuous anatomical elbow clamp: prevent backward hyperextension without discontinuous Z teleport.
+    if (vL_inUpper.z < -0.22) {
+      vL_inUpper.z = -0.22;
       vL_inUpper.normalize();
     }
   }
@@ -599,7 +599,7 @@ function solveTwoBoneLimb(pA, pB, pC, parentWorldQuat, opts = {}) {
   let qLower = aimWithPole(DOWN_VEC, vL_inUpper, FWD_VEC, FWD_VEC);
   qLower = isLeg
     ? clampSwingTwist(qLower, DOWN_VEC, 2.68, -0.35, 0.35)
-    : clampSwingTwist(qLower, DOWN_VEC, 2.85, -1.85, 1.85);
+    : clampSwingTwist(qLower, DOWN_VEC, 2.55, -1.45, 1.45);
 
   return { qUpper, qLower, bendRad, poleLocal: outPoleLocal };
 }

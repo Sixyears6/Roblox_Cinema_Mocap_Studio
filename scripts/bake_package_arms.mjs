@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
-import * as THREE from './vendor/three/build/three.module.js';
-import { COMPACT_KEY_MAP } from './rig_solver.js';
-import { humanizeActorArms } from './arm_humanize.js';
+import * as THREE from '../vendor/three/build/three.module.js';
+import { COMPACT_KEY_MAP } from '../rig_solver.js';
+import { humanizeActorArms } from '../arm_humanize.js';
 
 const path = process.argv[2];
 const data = JSON.parse(readFileSync(path, 'utf8'));

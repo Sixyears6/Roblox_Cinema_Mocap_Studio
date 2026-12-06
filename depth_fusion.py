@@ -205,6 +205,7 @@ class DepthAnythingV2Engine:
         crop_fallback = 0
         crop_scales = []
         smooth_actor_z = {}
+        smooth_limb_z = {}
         prev_signs = {}
         cfg = learned_depth_cfg or {}
         z_depth_gain = float(cfg.get("depth_gain", 0.85))
@@ -442,6 +443,23 @@ class DepthAnythingV2Engine:
                                 if abs(dz_t) < 0.14:
                                     wlm[wr_i]["z"] = round(torso_z + (-0.16 if dz_t <= 0.02 else 0.16), 4)
                                     l2d[wr_i]["z"] = wlm[wr_i]["z"]
+
+                # Temporal Z-stabilizer for arm joints (elbows 13/14, wrists 15/16)
+                # Prevents binary +Z/-Z sign flips from causing 80-120 deg arm snaps in 1 frame.
+                for j_i in (13, 14, 15, 16):
+                    if j_i >= len(wlm) or l2d[j_i].get("visibility", 0) < 0.30:
+                        continue
+                    kz = (a_slot, j_i)
+                    cur_z = float(wlm[j_i]["z"])
+                    if fr.get("cut") or kz not in smooth_limb_z:
+                        smooth_limb_z[kz] = cur_z
+                    else:
+                        prev_z = smooth_limb_z[kz]
+                        dz_step = float(np.clip(cur_z - prev_z, -0.14, 0.14))
+                        blended_z = prev_z * 0.45 + (prev_z + dz_step) * 0.55
+                        smooth_limb_z[kz] = blended_z
+                    wlm[j_i]["z"] = round(smooth_limb_z[kz], 4)
+                    l2d[j_i]["z"] = wlm[j_i]["z"]
 
         bone_cvs = []
         for s_map in per_actor_samples:
