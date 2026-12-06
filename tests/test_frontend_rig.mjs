@@ -2,14 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from '../vendor/three/build/three.module.js';
 import * as rigSolver from '../rig_solver.js';
+import { humanizeActorArms } from '../arm_humanize.js';
+import { QuaternionOneEuroFilter } from '../motion_filters.js';
 
 const {
+  RIG_CONFIG,
+  ROBLOX_STUD_SCALE,
+  COMPACT_KEY_MAP,
+  R15_CORE_JOINTS,
   JOINT_KEYS,
   LEGACY_JOINT_KEYS,
   swingTwistDecompose,
   clampSwingTwist,
   clampSwingCone,
   aimWithPole,
+  retargetSmplToR15,
+  solveSingleActorFromSmpl,
   solveSingleActorPose,
   createSkeletonHierarchy,
   computeScapulaFollow,
@@ -908,4 +916,225 @@ test('AC5: generateRobloxLuaScriptFromPayload emits complete R15 Pose hierarchy 
   for (const cfCall of numMatches) {
     assert.ok(!cfCall.includes('NaN') && !cfCall.includes('Infinity'), `Non-finite CFrame: ${cfCall}`);
   }
+});
+
+// =========================================================================
+// PHASE 2 & 3 TESTS: rig_config.json, SMPL -> R15 Retargeting,
+// Temporal Pole Continuity, Soft Arm Humanize, and JS Quaternion One-Euro
+// =========================================================================
+
+test('Phase 3: rig_config.json single source of truth contract', () => {
+  assert.ok(RIG_CONFIG && typeof RIG_CONFIG === 'object');
+  assert.equal(ROBLOX_STUD_SCALE, RIG_CONFIG.ROBLOX_STUD_SCALE);
+  assert.equal(Object.keys(COMPACT_KEY_MAP).length, 19);
+  assert.equal(R15_CORE_JOINTS.length, 15);
+  assert.ok(RIG_CONFIG.boneLengths.UPPER_LEN > 0);
+  assert.ok(RIG_CONFIG.boneLengths.LOWER_LEN > 0);
+  assert.ok(RIG_CONFIG.anatomicalLimits.leftUpperArm);
+  assert.ok(RIG_CONFIG.restPoseCalibration.smplToR15RestOffsets.leftUpperArm);
+});
+
+test('Phase 3: SMPL -> R15 Rotation-to-Rotation retargeting (T-pose, A-pose, overhead, 90deg elbow, squat)', () => {
+  const qAxis = (x, y, z, deg) =>
+    new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(x, y, z).normalize(), THREE.MathUtils.degToRad(deg));
+
+  const checkDir = (fk, jointKey, localAxis, expectedDir, maxErrDeg, label) => {
+    const actual = localAxis.clone().applyQuaternion(fk[jointKey]).normalize();
+    const err = angleDeg(actual, expectedDir);
+    assert.ok(
+      err <= maxErrDeg,
+      `${label} ${jointKey}: expected dir (${expectedDir.toArray().map((n) => n.toFixed(2))}), got (${actual.toArray().map((n) => n.toFixed(2))}), err=${err.toFixed(2)}deg`
+    );
+  };
+
+  // 1. T-pose (all SMPL rotations = identity)
+  {
+    const actor = makeFreshActor();
+    solveSingleActorPose(actor, null, null, { smplPose: { quats: {} }, snapInstant: true });
+    assert.equal(actor.poseSource, 'smpl');
+    assertFiniteUnitQuats(actor, 'smpl_t_pose');
+    const fk = computeFkWorldQuats(actor.quats);
+    checkDir(fk, 'lowerTorso', UP_VEC, new THREE.Vector3(0, 1, 0), 1.0, 'T-pose');
+    checkDir(fk, 'upperTorso', UP_VEC, new THREE.Vector3(0, 1, 0), 1.0, 'T-pose');
+    checkDir(fk, 'head', UP_VEC, new THREE.Vector3(0, 1, 0), 1.0, 'T-pose');
+    checkDir(fk, 'leftUpperArm', DOWN_VEC, new THREE.Vector3(1, 0, 0), 1.0, 'T-pose');
+    checkDir(fk, 'leftLowerArm', DOWN_VEC, new THREE.Vector3(1, 0, 0), 1.0, 'T-pose');
+    checkDir(fk, 'rightUpperArm', DOWN_VEC, new THREE.Vector3(-1, 0, 0), 1.0, 'T-pose');
+    checkDir(fk, 'rightLowerArm', DOWN_VEC, new THREE.Vector3(-1, 0, 0), 1.0, 'T-pose');
+    checkDir(fk, 'leftUpperLeg', DOWN_VEC, new THREE.Vector3(0, -1, 0), 1.0, 'T-pose');
+    checkDir(fk, 'rightUpperLeg', DOWN_VEC, new THREE.Vector3(0, -1, 0), 1.0, 'T-pose');
+  }
+
+  // 2. A-pose (arms 45 deg down from horizontal)
+  {
+    const actor = makeFreshActor();
+    solveSingleActorFromSmpl(actor, {
+      quats: {
+        left_shoulder: qAxis(0, 0, 1, -45),
+        right_shoulder: qAxis(0, 0, 1, 45),
+      },
+    }, { snapInstant: true });
+    assertFiniteUnitQuats(actor, 'smpl_a_pose');
+    const fk = computeFkWorldQuats(actor.quats);
+    checkDir(fk, 'leftUpperArm', DOWN_VEC, new THREE.Vector3(1, -1, 0).normalize(), 1.5, 'A-pose');
+    checkDir(fk, 'rightUpperArm', DOWN_VEC, new THREE.Vector3(-1, -1, 0).normalize(), 1.5, 'A-pose');
+  }
+
+  // 3. Arms raised straight overhead
+  {
+    const actor = makeFreshActor();
+    solveSingleActorFromSmpl(actor, {
+      quats: {
+        left_shoulder: qAxis(0, 0, 1, 90),
+        right_shoulder: qAxis(0, 0, 1, -90),
+      },
+    }, { snapInstant: true });
+    assertFiniteUnitQuats(actor, 'smpl_overhead');
+    const fk = computeFkWorldQuats(actor.quats);
+    checkDir(fk, 'leftUpperArm', DOWN_VEC, new THREE.Vector3(0, 1, 0), 1.5, 'Overhead');
+    checkDir(fk, 'leftLowerArm', DOWN_VEC, new THREE.Vector3(0, 1, 0), 1.5, 'Overhead');
+    checkDir(fk, 'rightUpperArm', DOWN_VEC, new THREE.Vector3(0, 1, 0), 1.5, 'Overhead');
+    checkDir(fk, 'rightLowerArm', DOWN_VEC, new THREE.Vector3(0, 1, 0), 1.5, 'Overhead');
+  }
+
+  // 4. Elbow bent 90 deg forward (from T-pose)
+  {
+    const actor = makeFreshActor();
+    solveSingleActorFromSmpl(actor, {
+      quats: {
+        left_elbow: qAxis(0, 1, 0, -90),
+        right_elbow: qAxis(0, 1, 0, 90),
+      },
+    }, { snapInstant: true });
+    assertFiniteUnitQuats(actor, 'smpl_elbow_90');
+    const fk = computeFkWorldQuats(actor.quats);
+    checkDir(fk, 'leftUpperArm', DOWN_VEC, new THREE.Vector3(1, 0, 0), 1.5, 'Elbow90');
+    checkDir(fk, 'leftLowerArm', DOWN_VEC, new THREE.Vector3(0, 0, 1), 1.5, 'Elbow90');
+    checkDir(fk, 'rightUpperArm', DOWN_VEC, new THREE.Vector3(-1, 0, 0), 1.5, 'Elbow90');
+    checkDir(fk, 'rightLowerArm', DOWN_VEC, new THREE.Vector3(0, 0, 1), 1.5, 'Elbow90');
+  }
+
+  // 5. Squat (thighs forward 90 deg, knees bent 90 deg so shins point down)
+  {
+    const actor = makeFreshActor();
+    const rotvecs = Array.from({ length: 24 }, () => [0, 0, 0]);
+    rotvecs[1] = [-Math.PI / 2, 0, 0]; // left_hip
+    rotvecs[2] = [-Math.PI / 2, 0, 0]; // right_hip
+    rotvecs[4] = [Math.PI / 2, 0, 0];  // left_knee
+    rotvecs[5] = [Math.PI / 2, 0, 0];  // right_knee
+    solveSingleActorFromSmpl(actor, { rotvecs, transl: [0, -0.35, 0] }, { snapInstant: true });
+    assertFiniteUnitQuats(actor, 'smpl_squat');
+    const fk = computeFkWorldQuats(actor.quats);
+    checkDir(fk, 'leftUpperLeg', DOWN_VEC, new THREE.Vector3(0, 0, 1), 1.5, 'Squat');
+    checkDir(fk, 'leftLowerLeg', DOWN_VEC, new THREE.Vector3(0, -1, 0), 1.5, 'Squat');
+    checkDir(fk, 'rightUpperLeg', DOWN_VEC, new THREE.Vector3(0, 0, 1), 1.5, 'Squat');
+    checkDir(fk, 'rightLowerLeg', DOWN_VEC, new THREE.Vector3(0, -1, 0), 1.5, 'Squat');
+  }
+});
+
+test('Phase 3: aimWithPole temporal pole-vector continuity near collinear singularity', () => {
+  const targetDir = new THREE.Vector3(0, -1, 0);
+  const prevPole = new THREE.Vector3(0, 0, 1);
+  let prevQ = aimWithPole(DOWN_VEC, targetDir, new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, -0.8, 0.6), prevPole);
+
+  // Sweep noisy pole right through collinearity with targetDir (from +Z to -Z near (0,-1,0))
+  const noisyPoles = [
+    new THREE.Vector3(0, -0.96, 0.25),
+    new THREE.Vector3(0, -0.99, 0.08),
+    new THREE.Vector3(0, -1.00, 0.00),
+    new THREE.Vector3(0, -0.99, -0.06),
+    new THREE.Vector3(0, -0.98, 0.04),
+  ];
+
+  for (const pole of noisyPoles) {
+    const q = aimWithPole(DOWN_VEC, targetDir, new THREE.Vector3(0, 0, 1), pole, prevPole);
+    const stepDeg = THREE.MathUtils.radToDeg(prevQ.angleTo(q));
+    assert.ok(stepDeg < 15.0, `Expected smooth pole continuity near collinearity, got jump ${stepDeg.toFixed(2)}deg`);
+    prevQ = q;
+  }
+});
+
+test('Phase 3: arm_humanize bypasses SMPL and applies soft torso push-out only for keypoints3d', () => {
+  // 1. SMPL source is bypassed completely
+  const smplActor = makeFreshActor();
+  solveSingleActorFromSmpl(smplActor, { quats: {} }, { snapInstant: true });
+  const beforeQ = smplActor.quats.leftUpperArm.clone();
+  const repSmpl = humanizeActorArms(smplActor);
+  assert.equal(repSmpl.changed, false);
+  assert.equal(repSmpl.left, 'smpl_bypass');
+  assert.ok(smplActor.quats.leftUpperArm.angleTo(beforeQ) < 1e-6);
+
+  // 2. Penetrating keypoints3d arm is pushed softly out of torso without NaN
+  const kpActor = makeFreshActor();
+  kpActor.poseSource = 'keypoints3d';
+  // Rotate left upper arm inward across chest
+  kpActor.quats.leftUpperArm = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -0.95);
+  kpActor.quats.leftLowerArm = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -0.4);
+  const repKp = humanizeActorArms(kpActor);
+  assert.equal(repKp.left, 'soft_push');
+  assert.equal(repKp.changed, true);
+  assertFiniteUnitQuats(kpActor, 'soft_push_arm');
+});
+
+test('Phase 2 (JS): QuaternionOneEuroFilter crosses +/-pi with sign flips without spikes', () => {
+  const flt = new QuaternionOneEuroFilter(1.0, 0.8, 1.0);
+  const dt = 1 / 30;
+  let prev = null;
+  for (let i = 0; i < 120; i++) {
+    const ang = (i / 30) * Math.PI; // 6 deg/frame across +/-pi
+    const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), ang);
+    if (i % 5 === 0) q.set(-q.x, -q.y, -q.z, -q.w);
+    const out = flt.filter(q, i * dt);
+    if (prev) {
+      const stepDeg = THREE.MathUtils.radToDeg(prev.angleTo(out));
+      assert.ok(stepDeg <= 15.0, `JS QuaternionOneEuroFilter spike ${stepDeg.toFixed(2)}deg at frame ${i}`);
+    }
+    prev = out;
+  }
+});
+
+test('Phase 3 regression: flat 69-float SMPL body_pose, non-unit aimWithPole poleDir, and cross-body arm_humanize clearance', () => {
+  // 1. Flat 69-float SMPL body_pose (23 * 3 axis-angle)
+  const flat69 = new Array(69).fill(0);
+  flat69[0] = -Math.PI / 2; // left_hip forward 90 deg
+  flat69[9] = Math.PI / 2;  // left_knee back 90 deg (index 3 in 23-joint body_pose -> joint 4)
+  const res69 = retargetSmplToR15({ body_pose: flat69 });
+  const legAng = THREE.MathUtils.radToDeg(res69.quats.leftUpperLeg.angleTo(ID_QUAT));
+  assert.ok(Math.abs(legAng - 90.0) < 1.5, `Expected 90deg leftUpperLeg from flat 69-float body_pose, got ${legAng.toFixed(2)}deg`);
+
+  // 2. aimWithPole scale-invariance: short perpendicular poleDir must not wrongly trigger collinearity blend
+  const qWithPrev = aimWithPole(DOWN_VEC, new THREE.Vector3(0, -1, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(0.15, 0, 0), new THREE.Vector3(0, 0, 1));
+  const qNoPrev = aimWithPole(DOWN_VEC, new THREE.Vector3(0, -1, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(0.15, 0, 0), null);
+  const scaleErr = THREE.MathUtils.radToDeg(qWithPrev.angleTo(qNoPrev));
+  assert.ok(scaleErr < 1e-3, `aimWithPole non-unit perpendicular poleDir drifted by ${scaleErr.toFixed(3)}deg`);
+
+  // 3. Cross-body arm where elbow/forearm penetrates torso while wrist is outside ellipsoid
+  const kpActor = makeFreshActor();
+  kpActor.poseSource = 'keypoints3d';
+  kpActor.quats.leftUpperArm = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -0.95);
+  kpActor.quats.leftLowerArm = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -0.35);
+  const BL = RIG_CONFIG.boneLengths;
+  const TE = RIG_CONFIG.torsoEllipsoid;
+  const torsoDist = (p) => {
+    if (p.y < -0.32 || p.y > 0.50) return 2.0;
+    const y = p.y - TE.chestY;
+    return Math.sqrt((p.x * p.x) / (TE.rx * TE.rx) + (y * y) / (TE.ry * TE.ry) + (p.z * p.z) / (TE.rz * TE.rz));
+  };
+  const minArmDist = (a) => {
+    const sh = new THREE.Vector3(BL.clavicleOffset[0] + BL.upperArmRestOffset[0], BL.clavicleOffset[1] + BL.upperArmRestOffset[1], 0);
+    const el = sh.clone().add(new THREE.Vector3(0, -BL.UPPER_ARM_LEN, 0).applyQuaternion(a.quats.leftUpperArm));
+    const wr = el.clone().add(new THREE.Vector3(0, -BL.LOWER_ARM_LEN, 0).applyQuaternion(a.quats.leftUpperArm.clone().multiply(a.quats.leftLowerArm)));
+    let m = 2.0;
+    for (let i = 1; i <= 5; i++) {
+      m = Math.min(m, torsoDist(sh.clone().lerp(el, i / 6)), torsoDist(el.clone().lerp(wr, i / 6)));
+    }
+    return m;
+  };
+  const beforeDist = minArmDist(kpActor);
+  assert.ok(beforeDist < 0.5, `Expected deep initial penetration, got ${beforeDist.toFixed(3)}`);
+  const rep = humanizeActorArms(kpActor);
+  assert.equal(rep.left, 'soft_push');
+  const afterDist = minArmDist(kpActor);
+  assert.ok(afterDist >= 0.85, `Expected torso clearance >= 0.85 after soft push-out, got ${afterDist.toFixed(3)}`);
+  assertFiniteUnitQuats(kpActor, 'cross_body_clearance');
 });

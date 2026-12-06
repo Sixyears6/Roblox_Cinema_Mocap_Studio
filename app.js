@@ -6,6 +6,20 @@ import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { humanizeActorArms } from './arm_humanize.js';
+import { JOINT_KEYS, computeScapulaFollow } from './rig_solver.js';
+import {
+  getOneEuroParams,
+  attachRigHierarchy19,
+  isSmplRawFrame,
+  assignSlotsFromBackendIds,
+  solveFrameActorsV2,
+  importSmplFile,
+  buildMocapV2Payload,
+  unpackMocapPayload,
+  exportBlenderScript,
+  exportRobloxLua,
+  formatSmplHealthStatus,
+} from './studio_bridge.js';
 // MediaPipe (pose trên trình duyệt) tải lúc cần: mất mạng thì chỉ phần này lỗi,
 // còn studio (Three.js đã đóng gói sẵn trong vendor/) và quét GPU trên server vẫn chạy.
 let mediaPipeVisionPromise = null;
@@ -36,6 +50,9 @@ const el = {
   shortsGuide: document.getElementById('shortsGuide'),
   btnSelectVideo: document.getElementById('btnSelectVideo'),
   selEngine: document.getElementById('selEngine'),
+  btnImportSmpl: document.getElementById('btnImportSmpl'),
+  smplFileInput: document.getElementById('smplFileInput'),
+  smplStatusHint: document.getElementById('smplStatusHint'),
   selVideoStyle: document.getElementById('selVideoStyle'),
   selScanFps: document.getElementById('selScanFps'),
   scanFpsHint: document.getElementById('scanFpsHint'),
@@ -56,6 +73,7 @@ const el = {
   selMaxActors: document.getElementById('selMaxActors'),
   chkDepth: document.getElementById('chkDepth'),
   chkRsi: document.getElementById('chkRsi'),
+  chkFootLockIk: document.getElementById('chkFootLockIk'),
   rsiStrip: document.getElementById('rsiStrip'),
   chkAutoCam: document.getElementById('chkAutoCam'),
   chkAutoMood: document.getElementById('chkAutoMood'),
@@ -63,6 +81,8 @@ const el = {
   chkShorts: document.getElementById('chkShorts'),
   smoothRange: document.getElementById('smoothRange'),
   smoothVal: document.getElementById('smoothVal'),
+  oneEuroRange: document.getElementById('oneEuroRange'),
+  oneEuroVal: document.getElementById('oneEuroVal'),
   progressFill: document.getElementById('progressFill'),
   logLine: document.getElementById('logLine'),
   mShotType: document.getElementById('mShotType'),
@@ -461,7 +481,7 @@ function createR15Actor(slotIndex) {
   rightLowerLeg.add(mRLL, mRF); placeholderMeshes.push(mRLL, mRF); addBoneVisual(rightLowerLeg, 0.42, -1, 0xCBD5E1);
   rightUpperLeg.add(rightLowerLeg);
 
-  return {
+  return attachRigHierarchy19({
     id: slotIndex,
     baseRootY: 1.00,
     lastHip2dX: 0.5,
@@ -494,7 +514,7 @@ function createR15Actor(slotIndex) {
       leftUpperLeg: [0, 0, 0], leftLowerLeg: [0, 0, 0],
       rightUpperLeg: [0, 0, 0], rightLowerLeg: [0, 0, 0],
     },
-  };
+  }, THREE);
 }
 
 const actors = Array.from({ length: MAX_SLOTS }, (_, i) => createR15Actor(i));
@@ -584,13 +604,18 @@ async function pollServerGpuHealth() {
         el.aiStatusText.textContent = 'Đang nạp RTMW3D-X lên GPU RTX 3050 (chờ 5s)...';
         setTimeout(pollServerGpuHealth, 1500);
       }
+      if (el.smplStatusHint) {
+        const smplUi = formatSmplHealthStatus(h.smpl);
+        el.smplStatusHint.textContent = smplUi.text;
+        el.smplStatusHint.title = smplUi.title;
+      }
     }
   } catch {}
 }
 pollServerGpuHealth();
 
 // ============================================================
-// 3D QUATERNION SOLVER + ANATOMICAL GUARDS + PERSPECTIVE DEPTH
+// 3D MATH HELPERS & SCENE MOOD SAMPLER (SOLVER DELEGATED TO studio_bridge.js / rig_solver.js)
 // ============================================================
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -599,106 +624,6 @@ const safeNum = (v, fallback = 0) => (Number.isFinite(v) ? v : fallback);
 const DOWN_VEC = new THREE.Vector3(0, -1, 0);
 const ID_QUAT = new THREE.Quaternion();
 
-function lerpVec3(cur, target, alpha) {
-  cur[0] = lerp(cur[0], safeNum(target[0]), alpha);
-  cur[1] = lerp(cur[1], safeNum(target[1]), alpha);
-  cur[2] = lerp(cur[2], safeNum(target[2]), alpha);
-}
-
-function mpWorldToR15(lm) {
-  return new THREE.Vector3(lm.x, -lm.y, -lm.z * activeZScale);
-}
-
-function adaptiveSlerp(curQ, targetQ, baseAlpha, snapInstant = false) {
-  if (snapInstant || baseAlpha >= 0.96) {
-    curQ.copy(targetQ);
-    return;
-  }
-  const diff = curQ.angleTo(targetQ);
-  // Fast velocity boost: rapid punches/kicks/turns jump immediately without lag!
-  let dynamicAlpha = baseAlpha;
-  if (diff < 0.05) dynamicAlpha = baseAlpha * 0.55;
-  else if (diff > 0.35) dynamicAlpha = clamp(baseAlpha + diff * 0.65, baseAlpha, 0.96);
-  else dynamicAlpha = clamp(baseAlpha + diff * 0.35, baseAlpha, 0.92);
-  curQ.slerp(targetQ, dynamicAlpha);
-}
-
-function clampHipJoint(q) {
-  const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
-  e.x = clamp(e.x, -2.15, 1.55);
-  e.y = clamp(e.y, -1.05, 1.05);
-  e.z = clamp(e.z, -1.35, 1.35);
-  return new THREE.Quaternion().setFromEuler(e);
-}
-
-function clampTorsoGuard(q) {
-  const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
-  // Pitch must reach a crawl / downward-dog (~110°). The old ±72° rail left the torso upright.
-  e.x = clamp(e.x, -2.15, 2.15);
-  // Allow full 360° body yaw/turn without locking shoulders at 83°!
-  e.z = clamp(e.z, -1.45, 1.45);
-  return new THREE.Quaternion().setFromEuler(e);
-}
-
-function clampHeadGuard(q) {
-  const e = new THREE.Euler().setFromQuaternion(q, 'YXZ');
-  e.x = clamp(e.x, -0.78, 0.78);
-  e.y = clamp(e.y, -1.45, 1.45);
-  e.z = clamp(e.z, -0.68, 0.68);
-  return new THREE.Quaternion().setFromEuler(e);
-}
-
-// ============================================================
-// TRUE 3D VECTOR QUATERNION 2-BONE SOLVER (ZERO SHOULDER FLIP!)
-// Points Upper & Lower limbs 100% along exact 3D (X, Y, Z) vectors
-// (Front +Z, Back -Z, Up +Y, Down -Y, Left +X, Right -X) without spinning blocky R15 faces!
-// ============================================================
-function calmTorsoIfVideoUpright(q, lm2d) {
-  const vis = (i) => lm2d?.[i]?.visibility ?? 0;
-  if (!lm2d || vis(11) < 0.4 || vis(12) < 0.4 || vis(23) < 0.4 || vis(24) < 0.4) return q;
-  const shoulderY = (lm2d[11].y + lm2d[12].y) * 0.5;
-  const hipY = (lm2d[23].y + lm2d[24].y) * 0.5;
-  if (hipY - shoulderY < 0.14) return q;
-  const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
-  if (Math.abs(e.z) < 0.65 && Math.abs(e.x) < 0.85) return q;
-  e.z = clamp(e.z, -0.4, 0.4);
-  e.x = clamp(e.x, -0.5, 0.65);
-  return new THREE.Quaternion().setFromEuler(e);
-}
-
-function screenBoneDir(lm2d, i0, i1) {
-  const a = lm2d?.[i0], b = lm2d?.[i1];
-  if (!a || !b) return null;
-  if ((a.visibility ?? 1) < 0.3 || (b.visibility ?? 1) < 0.3) return null;
-  // Person facing the camera: image-right is character +X (their left), image-down is -Y.
-  const dx = b.x - a.x;
-  const dy = -(b.y - a.y);
-  let z = 0;
-  const leftSide = i0 === 11 || i0 === 13 || i0 === 15;
-  const rightSide = i0 === 12 || i0 === 14 || i0 === 16;
-  const crosses = (leftSide && b.x < a.x - 0.015) || (rightSide && b.x > a.x + 0.015);
-  if (crosses) {
-    const span = Math.max(0.05, Math.abs((lm2d[11]?.x ?? 0.4) - (lm2d[12]?.x ?? 0.6)));
-    z = clamp(Math.abs(b.x - a.x) / span, 0.35, 0.9);
-  }
-  const d = new THREE.Vector3(dx, dy, z);
-  return d.lengthSq() < 1e-8 ? null : d.normalize();
-}
-function blendBoneDir(dir3, dir2) {
-  if (!dir3 || dir3.lengthSq() < 1e-8) return dir2 ? dir2.clone().normalize() : DOWN_VEC.clone();
-  const d3 = dir3.clone().normalize();
-  if (!dir2) return d3;
-  const xy2 = new THREE.Vector3(dir2.x, dir2.y, 0);
-  if (xy2.lengthSq() < 1e-8) return d3;
-  xy2.normalize();
-  const xy3 = new THREE.Vector3(d3.x, d3.y, 0);
-  const agree = xy3.lengthSq() > 0.04 && xy3.normalize().dot(xy2) > 0.35;
-  const out = new THREE.Vector3(xy2.x, xy2.y, 0);
-  out.z = Math.abs(dir2.z) > 0.2 ? dir2.z : (agree ? clamp(d3.z, -0.72, 0.72) : clamp(d3.z, -0.35, 0.55));
-  return out.normalize();
-}
-// Rest bone is -Y. Keep local +Z (the face color that faces the camera at rest)
-// aligned with the parent front, so a raised arm does not roll onto a side color.
 function quatDownWithFace(dirLocal, frontHint) {
   const down = dirLocal.clone().normalize();
   if (DOWN_VEC.dot(down) < -0.96) {
@@ -717,64 +642,6 @@ function quatDownWithFace(dirLocal, frontHint) {
   const xAxis = new THREE.Vector3().crossVectors(up, front).normalize();
   const zAxis = new THREE.Vector3().crossVectors(xAxis, up).normalize();
   return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(xAxis, up, zAxis));
-}
-function solveFlexChain(pA, pB, pC, parentWorldQuat, isKnee = false, hasLower = true, screenUpper = null, screenLower = null) {
-  const invParent = parentWorldQuat.clone().invert();
-  const rawU = new THREE.Vector3().subVectors(pB, pA);
-  const vU_world = blendBoneDir(rawU, screenUpper);
-  if (vU_world.lengthSq() < 1e-6) return { qUpper: ID_QUAT.clone(), qLower: ID_QUAT.clone(), bendRad: 0 };
-
-  const vU_local = vU_world.clone().normalize().applyQuaternion(invParent).normalize();
-  const qUpper = quatDownWithFace(vU_local, new THREE.Vector3(0, 0, 1));
-  if (!hasLower) return { qUpper, qLower: ID_QUAT.clone(), bendRad: 0 };
-
-  const vL_world = blendBoneDir(new THREE.Vector3().subVectors(pC, pB), screenLower);
-  if (vL_world.lengthSq() < 1e-6) return { qUpper, qLower: ID_QUAT.clone(), bendRad: 0 };
-
-  // Transform forearm/shin 3D direction directly into UpperLimb's exact 3D world frame!
-  const qUpperWorld = parentWorldQuat.clone().multiply(qUpper);
-  const vL_inUpper = vL_world.clone().normalize().applyQuaternion(qUpperWorld.invert()).normalize();
-
-  // Anatomical knee guard: shins cannot hyperextend forward (+Z in local thigh frame) past 8°
-  if (isKnee && vL_inUpper.z > 0.14) {
-    vL_inUpper.z = 0.14;
-    vL_inUpper.normalize();
-  }
-
-  const cosBend = clamp(DOWN_VEC.dot(vL_inUpper), -0.96, 1.0); // cap max fold at ~164° so no 180° singularity
-  const bendRad = Math.acos(cosBend);
-  if (DOWN_VEC.dot(vL_inUpper) < -0.96) {
-    // Prevent 180° fold-back singularity
-    vL_inUpper.y = -0.96;
-    if (Math.hypot(vL_inUpper.x, vL_inUpper.z) < 1e-4) vL_inUpper.z = isKnee ? -0.28 : 0.28;
-    vL_inUpper.normalize();
-  }
-
-  const qLower = quatDownWithFace(vL_inUpper, new THREE.Vector3(0, 0, 1));
-  return { qUpper, qLower, bendRad };
-}
-
-function solveLimbLocalQuat(fromPt, toPt, parentWorldQuat, restVec = DOWN_VEC) {
-  const dirWorld = new THREE.Vector3().subVectors(toPt, fromPt);
-  if (dirWorld.lengthSq() < 1e-6) return new THREE.Quaternion();
-  dirWorld.normalize();
-  const dirLocal = dirWorld.applyQuaternion(parentWorldQuat.clone().invert()).normalize();
-  return new THREE.Quaternion().setFromUnitVectors(restVec, dirLocal);
-}
-
-function basisQuatFromLeftUp(leftVec, upVec) {
-  const yAxis = upVec.clone().normalize();
-  const xTemp = leftVec.clone().normalize();
-  const zAxis = new THREE.Vector3().crossVectors(xTemp, yAxis);
-  if (zAxis.lengthSq() < 1e-6) return new THREE.Quaternion();
-  zAxis.normalize();
-  const xAxis = new THREE.Vector3().crossVectors(yAxis, zAxis).normalize();
-  return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis));
-}
-
-function quatToArr(q) {
-  const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
-  return [safeNum(e.x), safeNum(e.y), safeNum(e.z)];
 }
 
 // Auto-sample dominant environment lighting colors from video frame
@@ -804,296 +671,6 @@ function sampleSceneMoodFromVideo(nowSec) {
     floor.material.color.lerp(moodColors.floor, 0.25);
     keyLight.color.lerp(moodColors.keyLight, 0.25);
   } catch {}
-}
-
-function solveSingleActor(actor, wlm, lm2d, alpha, snapInstant = false, footLock = null, isCut = false) {
-  const vis = (idx) => lm2d[idx]?.visibility ?? 0;
-  const keyIdx = [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26];
-  const visibleScores = keyIdx.map(vis).filter((v) => v > 0.25);
-  const conf = visibleScores.length
-    ? visibleScores.reduce((a, b) => a + b, 0) / visibleScores.length
-    : 0.35;
-
-  const nose = mpWorldToR15(wlm[0]);
-  const lEye = mpWorldToR15(wlm[2]), rEye = mpWorldToR15(wlm[5]);
-  const lEar = mpWorldToR15(wlm[7]), rEar = mpWorldToR15(wlm[8]);
-  const lSh = mpWorldToR15(wlm[11]), rSh = mpWorldToR15(wlm[12]);
-  const lEl = mpWorldToR15(wlm[13]), rEl = mpWorldToR15(wlm[14]);
-  const lWr = mpWorldToR15(wlm[15]), rWr = mpWorldToR15(wlm[16]);
-  const lHip = mpWorldToR15(wlm[23]), rHip = mpWorldToR15(wlm[24]);
-  const lKnee = mpWorldToR15(wlm[25]), rKnee = mpWorldToR15(wlm[26]);
-  const lAnk = mpWorldToR15(wlm[27]), rAnk = mpWorldToR15(wlm[28]);
-
-  const hasShoulders = vis(11) >= 0.34 && vis(12) >= 0.34;
-  const hasHips = vis(23) >= 0.36 && vis(24) >= 0.36;
-
-  const hipMid = new THREE.Vector3().addVectors(lHip, rHip).multiplyScalar(0.5);
-  const shMid  = new THREE.Vector3().addVectors(lSh, rSh).multiplyScalar(0.5);
-  const rawSpine = new THREE.Vector3().subVectors(shMid, hipMid);
-  const spineDir = rawSpine.clone().normalize();
-  // y > -0.15 rejected any torso with shoulders below the hips, so a crawl kept an upright spine.
-  const validSpine = hasShoulders && hasHips && rawSpine.lengthSq() > 0.01 && spineDir.y > -0.62;
-
-  let qLowerTarget = ID_QUAT.clone();
-  let qUpperLocalTarget = ID_QUAT.clone();
-  let qUpperWorldTarget = ID_QUAT.clone();
-
-  if (validSpine) {
-    const spineUp = rawSpine.normalize();
-    const hipLeft = new THREE.Vector3().subVectors(lHip, rHip).normalize();
-    const shLeft  = new THREE.Vector3().subVectors(lSh, rSh).normalize();
-
-    // 2-Stage Expressive Spine (high mobility: 78% waist lean + independent shoulder counter-twist!)
-    const spineFollow = spineUp.y < 0.45 ? 0.96 : 0.78;
-    const lowerUp = new THREE.Vector3(0, 1, 0).lerp(spineUp, spineFollow).normalize();
-    qLowerTarget = clampTorsoGuard(basisQuatFromLeftUp(hipLeft, lowerUp));
-
-    // Shoulder roll perpendicular to shoulder line adds genuine upper-body waist flex!
-    const shRoll = clamp((lSh.y - rSh.y) / Math.max(0.18, lSh.distanceTo(rSh)), -0.75, 0.75);
-    const upperUp = spineUp.clone();
-    upperUp.x -= shRoll * 0.55;
-    upperUp.normalize();
-    qUpperWorldTarget = clampTorsoGuard(basisQuatFromLeftUp(shLeft, upperUp));
-    qUpperLocalTarget = clampTorsoGuard(qLowerTarget.clone().invert().multiply(qUpperWorldTarget));
-  } else if (hasShoulders) {
-    // Close-up / Bust shot (hips off-screen!): keep lowerTorso upright, rotate only upperTorso yaw/roll!
-    const shLeft = new THREE.Vector3().subVectors(lSh, rSh).normalize();
-    qUpperWorldTarget = clampTorsoGuard(basisQuatFromLeftUp(shLeft, new THREE.Vector3(0, 1, 0)));
-    qLowerTarget = ID_QUAT.clone();
-    qUpperLocalTarget = qUpperWorldTarget.clone();
-  }
-
-  let qHeadLocalTarget = ID_QUAT.clone();
-  const hasEars = vis(7) >= 0.34 && vis(8) >= 0.34;
-  const hasEyes = vis(2) >= 0.34 && vis(5) >= 0.34;
-  if (vis(0) >= 0.34 && (hasEars || hasEyes)) {
-    const pL = hasEars ? lEar : lEye;
-    const pR = hasEars ? rEar : rEye;
-    const mid = new THREE.Vector3().addVectors(pL, pR).multiplyScalar(0.5);
-    const headLeft = new THREE.Vector3().subVectors(pL, pR);
-    const headFwd = new THREE.Vector3().subVectors(nose, mid);
-    if (!hasEars && hasEyes) headFwd.y += headLeft.length() * 0.42;
-    if (headLeft.lengthSq() > 1e-5 && headFwd.lengthSq() > 1e-5) {
-      const hX = headLeft.clone().normalize();
-      const hZ = headFwd.clone().normalize();
-      const hY = new THREE.Vector3().crossVectors(hZ, hX);
-      if (hY.lengthSq() > 1e-5 && hY.normalize().y > 0.1) {
-        const span2d = Math.max(0.02, Math.abs(lm2d[hasEars ? 7 : 2].x - lm2d[hasEars ? 8 : 5].x));
-        const mid2dX = 0.5 * (lm2d[hasEars ? 7 : 2].x + lm2d[hasEars ? 8 : 5].x);
-        const asym = clamp((lm2d[0].x - mid2dX) / (span2d * 0.65), -1, 1);
-        const qBaseHead = basisQuatFromLeftUp(hX, hY);
-        const eBase = new THREE.Euler().setFromQuaternion(qBaseHead, 'YXZ');
-        eBase.y = clamp(eBase.y * 0.78 + asym * 0.45, -1.45, 1.45);
-        const qAsymWorld = new THREE.Quaternion().setFromEuler(eBase);
-        qHeadLocalTarget = clampHeadGuard(qUpperWorldTarget.clone().invert().multiply(qAsymWorld));
-      }
-    }
-  } else if (vis(0) >= 0.34) {
-    let refIdx = -1;
-    let bestV = 0.34;
-    for (const cIdx of [7, 8, 2, 5]) {
-      if (vis(cIdx) >= bestV) {
-        bestV = vis(cIdx);
-        refIdx = cIdx;
-      }
-    }
-    if (refIdx >= 0) {
-      const dx2 = lm2d[0].x - lm2d[refIdx].x;
-      const dy2 = lm2d[0].y - lm2d[refIdx].y;
-      const yaw = (dx2 < 0 ? -1 : 1) * clamp(Math.abs(dx2) * 5.5 + 0.55, 0.65, 1.40);
-      const pitch = clamp((dy2 - 0.03) * 1.6, -0.42, 0.42);
-      const qHeadWorld = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, yaw, 0, 'YXZ'));
-      if (!hasShoulders) {
-        qUpperWorldTarget = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw * 0.35, 0, 'YXZ'));
-        qUpperLocalTarget = qUpperWorldTarget.clone();
-      }
-      qHeadLocalTarget = clampHeadGuard(qUpperWorldTarget.clone().invert().multiply(qHeadWorld));
-    }
-  }
-
-  const Q = actor.quats;
-  adaptiveSlerp(Q.lowerTorso, calmTorsoIfVideoUpright(qLowerTarget, lm2d), alpha * 0.9, snapInstant);
-  adaptiveSlerp(Q.upperTorso, qUpperLocalTarget, alpha * 0.9, snapInstant);
-  adaptiveSlerp(Q.head, qHeadLocalTarget, alpha * 0.95, snapInstant);
-
-  const qLowerWorld = Q.lowerTorso.clone();
-  const qUpperWorld = qLowerWorld.clone().multiply(Q.upperTorso);
-  const relaxAlpha = snapInstant ? 1.0 : Math.max(0.25, alpha * 0.55);
-
-  const restLeftArmQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, 0.06, 'XYZ'));
-  const restRightArmQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -0.06, 'XYZ'));
-
-  const hasLUA = vis(11) >= 0.34 && vis(13) >= 0.34;
-  const hasLLA = hasLUA && vis(15) >= 0.34;
-  if (hasLUA) {
-    const la = solveFlexChain(lSh, lEl, lWr, qUpperWorld, false, hasLLA, screenBoneDir(lm2d, 11, 13), screenBoneDir(lm2d, 13, 15));
-    adaptiveSlerp(Q.leftUpperArm, la.qUpper, alpha, snapInstant);
-    adaptiveSlerp(Q.leftLowerArm, la.qLower, alpha, snapInstant);
-  } else {
-    adaptiveSlerp(Q.leftUpperArm, restLeftArmQ, relaxAlpha, snapInstant);
-    adaptiveSlerp(Q.leftLowerArm, ID_QUAT, relaxAlpha, snapInstant);
-  }
-
-  const hasRUA = vis(12) >= 0.34 && vis(14) >= 0.34;
-  const hasRLA = hasRUA && vis(16) >= 0.34;
-  if (hasRUA) {
-    const ra = solveFlexChain(rSh, rEl, rWr, qUpperWorld, false, hasRLA, screenBoneDir(lm2d, 12, 14), screenBoneDir(lm2d, 14, 16));
-    adaptiveSlerp(Q.rightUpperArm, ra.qUpper, alpha, snapInstant);
-    adaptiveSlerp(Q.rightLowerArm, ra.qLower, alpha, snapInstant);
-  } else {
-    adaptiveSlerp(Q.rightUpperArm, restRightArmQ, relaxAlpha, snapInstant);
-    adaptiveSlerp(Q.rightLowerArm, ID_QUAT, relaxAlpha, snapInstant);
-  }
-
-  // Flexible Pole-Vector Legs (full squat/kneel/kick bend up to 146° in exact leg plane!)
-  const hasLUL = vis(23) >= 0.38 && vis(25) >= 0.38 && (lKnee.y < lHip.y + 0.85);
-  const hasLLL = hasLUL && vis(27) >= 0.38;
-  let lKneeBend = 0;
-  if (hasLUL) {
-    const ll = solveFlexChain(lHip, lKnee, lAnk, qLowerWorld, true, hasLLL);
-    lKneeBend = ll.bendRad;
-    adaptiveSlerp(Q.leftUpperLeg, clampHipJoint(ll.qUpper), alpha, snapInstant);
-    adaptiveSlerp(Q.leftLowerLeg, ll.qLower, alpha, snapInstant);
-  } else {
-    adaptiveSlerp(Q.leftUpperLeg, ID_QUAT, relaxAlpha, snapInstant);
-    adaptiveSlerp(Q.leftLowerLeg, ID_QUAT, relaxAlpha, snapInstant);
-  }
-
-  const hasRUL = vis(24) >= 0.38 && vis(26) >= 0.38 && (rKnee.y < rHip.y + 0.85);
-  const hasRLL = hasRUL && vis(28) >= 0.38;
-  let rKneeBend = 0;
-  if (hasRUL) {
-    const rl = solveFlexChain(rHip, rKnee, rAnk, qLowerWorld, true, hasRLL);
-    rKneeBend = rl.bendRad;
-    adaptiveSlerp(Q.rightUpperLeg, clampHipJoint(rl.qUpper), alpha, snapInstant);
-    adaptiveSlerp(Q.rightLowerLeg, rl.qLower, alpha, snapInstant);
-  } else {
-    adaptiveSlerp(Q.rightUpperLeg, ID_QUAT, relaxAlpha, snapInstant);
-    adaptiveSlerp(Q.rightLowerLeg, ID_QUAT, relaxAlpha, snapInstant);
-  }
-
-  // 2D Bounding Box -> True 3D Stage Position (X, Y squat-drop, Floor-aligned Z!)
-  let minY = 1, maxY = 0, minX = 1, maxX = 0;
-  for (const p of lm2d) {
-    if ((p.visibility ?? 0) > 0.34) {
-      if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
-      if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
-    }
-  }
-  if (maxY <= minY) { minY = 0.2; maxY = 0.8; minX = 0.35; maxX = 0.65; }
-  const hRatio = clamp(maxY - minY, 0.14, 1.0);
-  const anchorX = hasHips
-    ? (lm2d[23].x + lm2d[24].x) * 0.5
-    : hasShoulders ? (lm2d[11].x + lm2d[12].x) * 0.5 : (minX + maxX) * 0.5;
-  const anchorY = hasHips
-    ? (lm2d[23].y + lm2d[24].y) * 0.5
-    : 0.62;
-  actor.lastHip2dX = anchorX;
-
-  const hasFeet = vis(27) >= 0.38 || vis(28) >= 0.38;
-  const isExtremeCloseUp = !hasShoulders && !hasHips;
-  const zDepth = isExtremeCloseUp
-    ? 0.0
-    : hasFeet
-      ? clamp((maxY - 0.85) * 2.8, -1.8, 0.8)
-      : clamp((0.52 - hRatio) * 3.8, -2.8, 0.9);
-  const xWorld = isExtremeCloseUp
-    ? (lm2d[0]?.x !== undefined ? (lm2d[0].x - 0.5) * 1.6 : 0)
-    : (anchorX - 0.5) * (4.6 + Math.max(0, -zDepth) * 0.65);
-
-  const avgKnee = 0.5 * (lKneeBend + rKneeBend);
-  const squatDrop = (hasLUL || hasRUL) ? -clamp((1 - Math.cos(avgKnee * 0.68)) * 0.72, 0.0, 0.58) : 0.0;
-  const yWorld = isExtremeCloseUp ? 0.0 : (hasHips ? clamp((0.60 - anchorY) * 0.55 + squatDrop, -0.58, 0.55) : 0.0);
-  const d = footLock && Array.isArray(footLock.rootDelta) ? footLock.rootDelta : [0, 0, 0];
-  lerpVec3(actor.pose.rootPos, [
-    xWorld + (Number(d[0]) || 0),
-    yWorld + (Number(d[1]) || 0),
-    zDepth + (Number(d[2]) || 0),
-  ], snapInstant ? 1.0 : alpha);
-
-  const quatsCopy = {};
-  const SPIKE_MAX = 125 * Math.PI / 180;
-  if (!actor.lastStableQuats) actor.lastStableQuats = {};
-  let spikesHeld = 0;
-  for (const k of Object.keys(Q)) {
-    const prevQ = actor.lastStableQuats[k];
-    if (!isCut && prevQ) {
-      const ang = prevQ.angleTo(Q[k]);
-      if (ang > SPIKE_MAX) {
-        Q[k].copy(prevQ).slerp(Q[k], SPIKE_MAX / ang);
-        spikesHeld += 1;
-      }
-    }
-    actor.lastStableQuats[k] = Q[k].clone();
-    actor.pose[k] = quatToArr(Q[k]);
-    actor.rig[k].quaternion.copy(Q[k]);
-    quatsCopy[k] = Q[k].clone();
-  }
-  actor.spikesHeld = spikesHeld;
-  applyScapulaFollow(actor.rig);
-  actor.rig.root.position.set(actor.pose.rootPos[0], actor.baseRootY + actor.pose.rootPos[1], actor.pose.rootPos[2]);
-  actor.rig.root.visible = true;
-  actor.active = true;
-
-  const shWidth2d = hasShoulders ? Math.abs(lm2d[11].x - lm2d[12].x) : 0;
-  const torsoH2d = (hasShoulders && hasHips) ? Math.abs(0.5 * (lm2d[23].y + lm2d[24].y) - 0.5 * (lm2d[11].y + lm2d[12].y)) : 0;
-  return {
-    conf, hRatio, minX, minY, maxX, maxY,
-    headY2d: lm2d[0]?.y ?? 0.3,
-    hasShoulders, hasHips, hasFeet, shWidth2d, torsoH2d,
-    wlm, lm2d, quatsCopy,
-  };
-}
-
-function retwistArms(rig, lm2d) {
-  if (!lm2d || !rig?.upperTorso || !rig?.lowerTorso) return;
-  const qUpperWorld = rig.lowerTorso.quaternion.clone().multiply(rig.upperTorso.quaternion);
-  const pairs = [
-    ['leftUpperArm', 'leftLowerArm', 11, 13, 15],
-    ['rightUpperArm', 'rightLowerArm', 12, 14, 16],
-  ];
-  for (const [up, lo, s, e, w] of pairs) {
-    const dU = screenBoneDir(lm2d, s, e);
-    if (!dU || !rig[up]) continue;
-    const old = DOWN_VEC.clone().applyQuaternion(rig[up].quaternion);
-    const dirLocal = blendBoneDir(old, dU.clone().applyQuaternion(qUpperWorld.clone().invert()));
-    rig[up].quaternion.copy(quatDownWithFace(dirLocal, new THREE.Vector3(0, 0, 1)));
-    const dL = screenBoneDir(lm2d, e, w);
-    if (!dL || !rig[lo]) continue;
-    const qUW = qUpperWorld.clone().multiply(rig[up].quaternion);
-    const oldL = DOWN_VEC.clone().applyQuaternion(rig[lo].quaternion);
-    const lowerLocal = blendBoneDir(oldL, dL.clone().applyQuaternion(qUW.clone().invert()));
-    rig[lo].quaternion.copy(quatDownWithFace(lowerLocal, new THREE.Vector3(0, 0, 1)));
-  }
-}
-function applyScapulaFollow(rig) {
-  if (!rig?.leftUpperArm || !rig?.rightUpperArm) return;
-  const torsoArch = clamp(-(rig.upperTorso?.rotation?.x || 0), -0.4, 0.4);
-  const sides = [
-    { key: 'leftUpperArm', sign: 1 },
-    { key: 'rightUpperArm', sign: -1 },
-  ];
-  for (const { key, sign } of sides) {
-    const d = DOWN_VEC.clone().applyQuaternion(rig[key].quaternion);
-    const lift = Math.max(0, d.y + 0.15) * 0.12;
-    const cross = Math.max(0, -sign * d.x);
-    const fwd = clamp(d.z * 0.11 + cross * 0.09 - torsoArch * 0.06, -0.08, 0.15);
-    const inward = clamp(cross * 0.09 + lift * 0.35, 0, 0.11);
-    const yOff = clamp(lift + Math.max(0, torsoArch) * 0.04, -0.04, 0.15);
-    if (!rig._armRest) {
-      rig._armRest = {
-        leftUpperArm: rig.leftUpperArm.position.clone(),
-        rightUpperArm: rig.rightUpperArm.position.clone(),
-      };
-    }
-    const rest = rig._armRest[key];
-    const slide = clamp(inward, 0, 0.04);
-    rig[key].position.set(
-      rest.x - sign * slide,
-      rest.y + clamp(yOff, -0.02, 0.04),
-      rest.z + clamp(fwd, -0.03, 0.04)
-    );
-  }
 }
 
 const actorTracks = Array.from({ length: MAX_SLOTS }, (_, slot) => ({
@@ -1160,8 +737,12 @@ function assignActorSlots(dets, isCut, maxAllowed) {
   return slotOf;
 }
 function processMultiPoseResult(result, opts = {}) {
-  const count = result.worldLandmarks ? result.worldLandmarks.length : 0;
+  const isSmpl = isSmplRawFrame(result);
+  const count = isSmpl
+    ? (result.actors ? result.actors.length : 0)
+    : (result.worldLandmarks ? result.worldLandmarks.length : 0);
   if (count === 0) return null;
+
   const smoothVal = parseFloat(el.smoothRange.value);
   const snapInstant = Boolean(opts.snapInstant || smoothVal <= 0.01);
   const alpha = snapInstant ? 1.0 : clamp(1 - smoothVal, 0.22, 1.0);
@@ -1169,33 +750,46 @@ function processMultiPoseResult(result, opts = {}) {
   const nUse = Math.min(count, maxAllowed);
   if (nUse > maxDetectedActors) maxDetectedActors = nUse;
 
-  const dets = [];
-  for (let i = 0; i < nUse; i++) {
-    dets.push({
-      idx: i,
-      wlm: result.worldLandmarks[i],
-      lm2d: result.landmarks[i],
-      footLock: (result.footLock || [])[i] || null,
-    });
-  }
-  const slotOf = assignActorSlots(dets, Boolean(opts.isCut), maxAllowed);
-  const solvedMeta = [];
-  for (let s = 0; s < MAX_SLOTS; s++) {
-    const det = slotOf[s];
-    if (det) {
-      const m = solveSingleActor(actors[s], det.wlm, det.lm2d, alpha, snapInstant, det.footLock, Boolean(opts.isCut));
-      m.footLock = det.footLock || null;
-      solvedMeta.push({ slot: s, ...m });
-    } else if (actorTracks[s].used && actorTracks[s].misses > 0 && actorTracks[s].misses <= 5 && actors[s].active) {
-      actors[s].rig.root.visible = true;
-    } else {
-      actors[s].rig.root.visible = false;
-      actors[s].active = false;
+  let slotOf = null;
+  if (!isSmpl) {
+    const backendIds = Array.isArray(result.actor_ids) && result.actor_ids.length >= nUse ? result.actor_ids : null;
+    const dets = [];
+    for (let i = 0; i < nUse; i++) {
+      dets.push({
+        idx: i,
+        actor_id: backendIds ? backendIds[i] : undefined,
+        wlm: result.worldLandmarks[i],
+        lm2d: result.landmarks[i],
+        footLock: (result.footLock || [])[i] || null,
+        rigSignals: (result.rigSignals || [])[i] || null,
+      });
     }
+    slotOf = backendIds
+      ? assignSlotsFromBackendIds(dets, actorTracks, maxAllowed, Boolean(opts.isCut))
+      : assignActorSlots(dets, Boolean(opts.isCut), maxAllowed);
   }
 
-  // Enforce clean R15 arm-span clearance (2.15m X) + 3D stage depth separation (Z) so multi-actors have real depth!
-  if (solvedMeta.length > 1) {
+  const oneEuro = getOneEuroParams(el.oneEuroRange?.value ?? 0.5);
+  const footLockIk = el.chkFootLockIk ? el.chkFootLockIk.checked : true;
+  const solved = solveFrameActorsV2(actors, result, {
+    maxAllowed,
+    slotOf,
+    actorTracks,
+    alpha,
+    snapInstant,
+    isCut: Boolean(opts.isCut),
+    zScale: activeZScale,
+    footLockIk,
+    oneEuro,
+    tOverride: opts.tOverride,
+    fps: opts.fps,
+  });
+  if (!solved || !solved.solvedMeta.length) return null;
+
+  const { solvedMeta, actorSnapshots, avgConf } = solved;
+
+  // Enforce clean R15 arm-span clearance (2.15m X) + 3D stage depth separation (Z) for monocular keypoints
+  if (!isSmpl && solvedMeta.length > 1) {
     const minSep = 2.15;
     const ordered = [...solvedMeta].sort((a, b) => actors[a.slot].pose.rootPos[0] - actors[b.slot].pose.rootPos[0]);
     for (let i = 1; i < ordered.length; i++) {
@@ -1211,7 +805,6 @@ function processMultiPoseResult(result, opts = {}) {
         prevA.rig.root.position.x = prevA.pose.rootPos[0];
         curA.rig.root.position.x = curA.pose.rootPos[0];
       }
-      // Perspective + Depth-V2 Z separation: smaller actor in frame stands further back (-Z)
       const hDiff = prevM.hRatio - curM.hRatio;
       const dzCur = prevA.pose.rootPos[2] - curA.pose.rootPos[2];
       const sizeRatio = Math.max(prevM.hRatio, curM.hRatio) / Math.max(0.08, Math.min(prevM.hRatio, curM.hRatio));
@@ -1225,21 +818,22 @@ function processMultiPoseResult(result, opts = {}) {
         curA.rig.root.position.z = curA.pose.rootPos[2];
       }
     }
+    for (const snap of actorSnapshots) {
+      snap.pose.rootPos = [...actors[snap.id].pose.rootPos];
+    }
   }
 
   // Group Framing for Auto-Camera across ALL visible actors in 3D space
   let gMinX = 1, gMaxX = 0, gMinY = 1, gMaxY = 0;
-  let sumX = 0, sumZ = 0, sumConf = 0;
+  let sumX = 0, sumZ = 0;
   for (const m of solvedMeta) {
     if (m.minX < gMinX) gMinX = m.minX; if (m.maxX > gMaxX) gMaxX = m.maxX;
     if (m.minY < gMinY) gMinY = m.minY; if (m.maxY > gMaxY) gMaxY = m.maxY;
     sumX += actors[m.slot].pose.rootPos[0];
     sumZ += actors[m.slot].pose.rootPos[2];
-    sumConf += m.conf;
   }
   const avgX = sumX / solvedMeta.length;
   const avgZ = sumZ / solvedMeta.length;
-  const avgConf = sumConf / solvedMeta.length;
   const hRatio = clamp(gMaxY - gMinY, 0.15, 1.0);
   const anyShoulders = solvedMeta.some((m) => m.hasShoulders);
   const anyHips = solvedMeta.some((m) => m.hasHips);
@@ -1278,7 +872,7 @@ function processMultiPoseResult(result, opts = {}) {
     targetTiltY = 1.36;
     targetLookY = 1.22;
   } else {
-    targetShot = hRatio < 0.58 ? 'WIDE SHOT' : 'FULL SHOT';
+    targetShot = isSmpl ? 'SMPL FULL SHOT' : (hRatio < 0.58 ? 'WIDE SHOT' : 'FULL SHOT');
     targetDist = clamp(3.35 / Math.max(0.35, hRatio), 4.50, 6.60);
     targetFocal = 38;
     targetTiltY = 1.18;
@@ -1303,7 +897,7 @@ function processMultiPoseResult(result, opts = {}) {
   }
 
   // Telemetry & Multi-Skeleton Overlay
-  const a0 = actors[0];
+  const a0 = actors[solvedMeta[0].slot] || actors[0];
   el.mShotType.textContent = smoothedCam.shotType;
   el.mFocal.textContent = `${Math.round(smoothedCam.focal)}mm`;
   el.mConfidence.textContent = `${solvedMeta.length} người · Z:${a0.pose.rootPos[2].toFixed(1)}m`;
@@ -1314,18 +908,11 @@ function processMultiPoseResult(result, opts = {}) {
   drawMultiOverlay(solvedMeta);
   if (!opts.skipMood) sampleSceneMoodFromVideo(opts.tOverride ?? el.refVideo.currentTime ?? 0);
 
-  const actorSnapshots = solvedMeta.map((m) => ({
-    id: m.slot,
-    pose: JSON.parse(JSON.stringify(actors[m.slot].pose)),
-    quats: m.quatsCopy,
-    footLock: m.footLock || null,
-    lm2d: m.lm2d || null,
-  }));
-
   const tNow = opts.tOverride !== undefined ? Number(opts.tOverride.toFixed(3)) : Number((el.refVideo.currentTime || 0).toFixed(3));
   const frameOut = {
     t: tNow,
     cut: Boolean(opts.isCut),
+    source: solved.source,
     conf: Number(avgConf.toFixed(3)),
     pose: actorSnapshots[0].pose,
     actors: actorSnapshots,
@@ -1386,6 +973,7 @@ function drawMultiOverlay(solvedMeta) {
   const { ox, oy, rw, rh } = getContainedMediaRect(cw, ch);
 
   for (const m of solvedMeta) {
+    if (!m.lm2d) continue;
     const col = ACTOR_COLORS[m.slot % ACTOR_COLORS.length];
     ctx.strokeStyle = col;
     ctx.lineWidth = 1.4;
@@ -1537,6 +1125,7 @@ async function captureSideBySideSnapshot(tSec, previewUrl = null, solvedMeta = n
       g.drawImage(mediaEl, dx, dy, dw, dh);
       if (solvedMeta) {
         for (const m of solvedMeta) {
+          if (!m.lm2d) continue;
           const col = ACTOR_COLORS[m.slot % ACTOR_COLORS.length];
           g.strokeStyle = col; g.lineWidth = 1.6;
           for (const [a, b] of BONE_PAIRS) {
@@ -1642,37 +1231,12 @@ async function uploadDiagnosticLog(manual = false) {
 }
 
 function buildCompactPayload() {
-  const step = el.chkSnappy.checked ? 2 : 1;
-  const packPose = (p) => ({
-    root: p.rootPos.map((n) => Number(n.toFixed(3))),
-    lt: p.lowerTorso.map((n) => Number(n.toFixed(3))),
-    ut: p.upperTorso.map((n) => Number(n.toFixed(3))),
-    hd: p.head.map((n) => Number(n.toFixed(3))),
-    lua: p.leftUpperArm.map((n) => Number(n.toFixed(3))),
-    lla: p.leftLowerArm.map((n) => Number(n.toFixed(3))),
-    rua: p.rightUpperArm.map((n) => Number(n.toFixed(3))),
-    rla: p.rightLowerArm.map((n) => Number(n.toFixed(3))),
-    lul: p.leftUpperLeg.map((n) => Number(n.toFixed(3))),
-    lll: p.leftLowerLeg.map((n) => Number(n.toFixed(3))),
-    rul: p.rightUpperLeg.map((n) => Number(n.toFixed(3))),
-    rll: p.rightLowerLeg.map((n) => Number(n.toFixed(3))),
-  });
-  return {
+  return buildMocapV2Payload(capturedFrames, {
     scene: currentVideoName,
-    solver: 'multi-actor-quaternion-v4',
     maxActors: maxDetectedActors,
     isShorts: el.chkShorts.checked,
-    frames: capturedFrames
-      .filter((_, idx) => idx % step === 0)
-      .map((f, idx) => ({
-        frame: idx * step + 1,
-        t: f.t,
-        cut: f.cut ? true : undefined,
-        ...packPose(f.pose),
-        actors: (f.actors || [{ id: 0, pose: f.pose }]).map((a) => ({ id: a.id, ...packPose(a.pose) })),
-        cam: f.cam,
-      })),
-  };
+    snappy: el.chkSnappy.checked,
+  });
 }
 
 async function syncToRobloxBridge() {
@@ -1723,19 +1287,22 @@ function renderInterpolatedRtmFrame(tSec) {
     }
     const a1 = aMap1.get(s);
     const rig = actors[s].rig;
-    for (const k of Object.keys(actors[s].quats)) {
+    for (const k of JOINT_KEYS) {
+      if (!rig[k]) continue;
       if (a1 && a0.quats?.[k] && a1.quats?.[k]) {
         tmpQ.copy(a0.quats[k]).slerp(a1.quats[k], u);
       } else if (a0.quats?.[k]) {
         tmpQ.copy(a0.quats[k]);
-      } else continue;
+      } else {
+        tmpQ.identity();
+      }
       rig[k].quaternion.copy(tmpQ);
     }
-    if (a0.lm2d) retwistArms(rig, a0.lm2d);
-    applyScapulaFollow(rig);
-    const p0 = a0.pose.rootPos;
-    const p1 = a1 ? a1.pose.rootPos : p0;
-    const planted = (a) => Boolean(a?.footLock && (a.footLock.contactL || a.footLock.contactR) && (a.footLock.blend ?? 1) > 0.45);
+    computeScapulaFollow(rig);
+    const p0 = a0.pose.rootPos || [0, 0, 0];
+    const p1 = a1?.pose?.rootPos || p0;
+    const footLockOn = el.chkFootLockIk ? el.chkFootLockIk.checked : true;
+    const planted = (a) => Boolean(footLockOn && a?.footLock && (a.footLock.contactL || a.footLock.contactR) && (a.footLock.blend ?? 1) > 0.45);
     const holdFeet = Boolean(a1 && planted(a0) && planted(a1));
     const slide = holdFeet ? u * 0.12 : u;
     rig.root.position.set(
@@ -1785,7 +1352,7 @@ function renderInterpolatedRtmFrame(tSec) {
 
 function animateLoop() {
   requestAnimationFrame(animateLoop);
-  if (!isScanningRtm && rtmPlaybackSeq.length > 0 && el.selEngine.value === 'rtmw3d') {
+  if (!isScanningRtm && rtmPlaybackSeq.length > 0 && (el.selEngine.value === 'rtmw3d' || el.selEngine.value === 'cinema_smpl')) {
     if (rtmPlaybackSeq.length === 1) {
       if (isPlayingRtm) {
         renderInterpolatedRtmFrame(rtmPlaybackSeq[0].t);
@@ -1866,13 +1433,17 @@ function matchRobloxPartToPivot(rig, rawName) {
   if (n.includes('uppertorso') || n.includes('torso')) return rig.upperTorso;
   if (n.includes('head') || n.includes('hair') || n.includes('hat') || n.includes('face') || n.includes('accessory')) return rig.head;
   if (n.includes('leftupperarm')) return rig.leftUpperArm;
-  if (n.includes('leftlowerarm') || n.includes('lefthand')) return rig.leftLowerArm;
+  if (n.includes('lefthand')) return rig.leftHand || rig.leftLowerArm;
+  if (n.includes('leftlowerarm')) return rig.leftLowerArm;
   if (n.includes('rightupperarm')) return rig.rightUpperArm;
-  if (n.includes('rightlowerarm') || n.includes('righthand')) return rig.rightLowerArm;
+  if (n.includes('righthand')) return rig.rightHand || rig.rightLowerArm;
+  if (n.includes('rightlowerarm')) return rig.rightLowerArm;
   if (n.includes('leftupperleg')) return rig.leftUpperLeg;
-  if (n.includes('leftlowerleg') || n.includes('leftfoot')) return rig.leftLowerLeg;
+  if (n.includes('leftfoot')) return rig.leftFoot || rig.leftLowerLeg;
+  if (n.includes('leftlowerleg')) return rig.leftLowerLeg;
   if (n.includes('rightupperleg')) return rig.rightUpperLeg;
-  if (n.includes('rightlowerleg') || n.includes('rightfoot')) return rig.rightLowerLeg;
+  if (n.includes('rightfoot')) return rig.rightFoot || rig.rightLowerLeg;
+  if (n.includes('rightlowerleg')) return rig.rightLowerLeg;
   return null;
 }
 
@@ -1919,12 +1490,16 @@ function attachRealRobloxObjectToActor(actor, sourceObj, flipFront = false) {
       else if (ln === 'head') exactPartBox.head = b;
       else if (ln === 'leftupperarm') exactPartBox.leftUpperArm = b;
       else if (ln === 'leftlowerarm') exactPartBox.leftLowerArm = b;
+      else if (ln === 'lefthand') exactPartBox.leftHand = b;
       else if (ln === 'rightupperarm') exactPartBox.rightUpperArm = b;
       else if (ln === 'rightlowerarm') exactPartBox.rightLowerArm = b;
+      else if (ln === 'righthand') exactPartBox.rightHand = b;
       else if (ln === 'leftupperleg') exactPartBox.leftUpperLeg = b;
       else if (ln === 'leftlowerleg') exactPartBox.leftLowerLeg = b;
+      else if (ln === 'leftfoot') exactPartBox.leftFoot = b;
       else if (ln === 'rightupperleg') exactPartBox.rightUpperLeg = b;
       else if (ln === 'rightlowerleg') exactPartBox.rightLowerLeg = b;
+      else if (ln === 'rightfoot') exactPartBox.rightFoot = b;
     }
   });
 
@@ -1951,12 +1526,18 @@ function attachRealRobloxObjectToActor(actor, sourceObj, flipFront = false) {
   if (exactPartBox.head) setPivotWorld(rig.head, socketPoint(exactPartBox.head, 0.05));
   if (exactPartBox.leftUpperArm) setPivotWorld(rig.leftUpperArm, socketPoint(exactPartBox.leftUpperArm, 0.88));
   if (exactPartBox.leftLowerArm) setPivotWorld(rig.leftLowerArm, socketPoint(exactPartBox.leftLowerArm, 0.92));
+  if (exactPartBox.leftHand && rig.leftHand) setPivotWorld(rig.leftHand, socketPoint(exactPartBox.leftHand, 0.85));
   if (exactPartBox.rightUpperArm) setPivotWorld(rig.rightUpperArm, socketPoint(exactPartBox.rightUpperArm, 0.88));
   if (exactPartBox.rightLowerArm) setPivotWorld(rig.rightLowerArm, socketPoint(exactPartBox.rightLowerArm, 0.92));
+  if (exactPartBox.rightHand && rig.rightHand) setPivotWorld(rig.rightHand, socketPoint(exactPartBox.rightHand, 0.85));
   if (exactPartBox.leftUpperLeg) setPivotWorld(rig.leftUpperLeg, socketPoint(exactPartBox.leftUpperLeg, 0.92));
   if (exactPartBox.leftLowerLeg) setPivotWorld(rig.leftLowerLeg, socketPoint(exactPartBox.leftLowerLeg, 0.92));
+  if (exactPartBox.leftFoot && rig.leftFoot) setPivotWorld(rig.leftFoot, socketPoint(exactPartBox.leftFoot, 0.85));
   if (exactPartBox.rightUpperLeg) setPivotWorld(rig.rightUpperLeg, socketPoint(exactPartBox.rightUpperLeg, 0.92));
   if (exactPartBox.rightLowerLeg) setPivotWorld(rig.rightLowerLeg, socketPoint(exactPartBox.rightLowerLeg, 0.92));
+  if (exactPartBox.rightFoot && rig.rightFoot) setPivotWorld(rig.rightFoot, socketPoint(exactPartBox.rightFoot, 0.85));
+  rig.leftUpperArm.userData = { ...(rig.leftUpperArm.userData || {}), restPos: rig.leftUpperArm.position.toArray() };
+  rig.rightUpperArm.userData = { ...(rig.rightUpperArm.userData || {}), restPos: rig.rightUpperArm.position.toArray() };
   rig._armRest = {
     leftUpperArm: rig.leftUpperArm.position.clone(),
     rightUpperArm: rig.rightUpperArm.position.clone(),
@@ -2169,6 +1750,8 @@ async function runRtmw3dServerScan() {
 
   try {
     el.progressFill.style.width = '12%';
+    const oe = getOneEuroParams(el.oneEuroRange?.value ?? 0.5);
+    const scanMode = el.selEngine.value === 'cinema_smpl' ? 'cinema_smpl' : 'local_rtmw3d';
     const startOut = await startAnalyzeJob(currentMediaFile, {
       max_actors: parseInt(el.selMaxActors.value, 10) || 4,
       target_fps: targetFps,
@@ -2177,8 +1760,12 @@ async function runRtmw3dServerScan() {
       end_sec: endSec,
       fast_track: true,
       use_rsi: el.chkRsi ? el.chkRsi.checked : true,
-      use_depth: el.chkDepth ? el.chkDepth.checked : true,
+      use_depth: el.chkDepth ? el.chkDepth.checked : false,
       video_style: el.selVideoStyle?.value || 'auto',
+      mode: scanMode,
+      one_euro_min_cutoff: oe.minCutoff,
+      one_euro_beta: oe.beta,
+      foot_lock_ik: el.chkFootLockIk ? el.chkFootLockIk.checked : true,
     });
     if (!startOut.ok || !startOut.job_id) {
       el.logLine.textContent = `Lỗi khởi chạy GPU: ${startOut.error || 'unknown'}`;
@@ -2215,6 +1802,9 @@ async function runRtmw3dServerScan() {
     }
 
     serverEngineLabel = data.engine || serverEngineLabel;
+    if (data.smpl_fallback_note && el.smplStatusHint) {
+      el.smplStatusHint.textContent = data.smpl_fallback_note;
+    }
     lastRsiReport = data.rsi || null;
     if (data.rsi && typeof data.rsi.best_z_scale === 'number') {
       activeZScale = Math.max(0.85, data.rsi.best_z_scale);
@@ -2238,7 +1828,7 @@ async function runRtmw3dServerScan() {
     }
     el.progressFill.style.width = '94%';
     const frames = data.frames || [];
-    const detOnly = frames.filter((rf) => rf.worldLandmarks && rf.worldLandmarks.length > 0);
+    const detOnly = frames.filter((rf) => isSmplRawFrame(rf) || (rf.worldLandmarks && rf.worldLandmarks.length > 0));
     const snapIndices = new Set();
     if (detOnly.length > 0) {
       const k = Math.min(5, detOnly.length);
@@ -2251,17 +1841,21 @@ async function runRtmw3dServerScan() {
     let detIdx = 0;
     for (let i = 0; i < frames.length; i++) {
       const rf = frames[i];
-      if (rf.worldLandmarks && rf.worldLandmarks.length > 0) {
-        const isCut = Boolean(rf.cut || (rf.t - prevT) > 0.32);
+      const hasSmpl = isSmplRawFrame(rf);
+      if (hasSmpl || (rf.worldLandmarks && rf.worldLandmarks.length > 0)) {
+        const tVal = Number(rf.t ?? rf.timestamp ?? 0);
+        const isCut = Boolean(rf.cut || (tVal - prevT) > 0.32);
         const solved = processMultiPoseResult(
-          { worldLandmarks: rf.worldLandmarks, landmarks: rf.landmarks, footLock: rf.footLock },
-          { tOverride: rf.t, snapInstant: isCut, isCut, skipMood: true }
+          hasSmpl
+            ? rf
+            : { worldLandmarks: rf.worldLandmarks, landmarks: rf.landmarks, actor_ids: rf.actor_ids, footLock: rf.footLock, rigSignals: rf.rigSignals },
+          { tOverride: tVal, fps: rf.fps || data.fps || targetFps, snapInstant: isCut, isCut, skipMood: true }
         );
         if (solved) {
-          prevT = rf.t;
+          prevT = tVal;
           capturedFrames.push(solved);
           rtmPlaybackSeq.push({
-            t: rf.t,
+            t: tVal,
             cut: isCut,
             preview: rf.preview,
             actors: solved.actors,
@@ -2269,7 +1863,7 @@ async function runRtmw3dServerScan() {
             solvedMeta: solved.solvedMeta,
           });
           if (snapIndices.has(detIdx) && diagSnapshots.length < 5) {
-            diagSnapshots.push(await captureSideBySideSnapshot(rf.t, rf.preview, solved.solvedMeta));
+            diagSnapshots.push(await captureSideBySideSnapshot(tVal, rf.preview, solved.solvedMeta));
             if (lastRawResult) diagSampleFrames.push(lastRawResult);
           }
         }
@@ -2359,8 +1953,85 @@ el.refVideo.addEventListener('pause', () => {
   if (typeof syncTimelinePlayButton === 'function') syncTimelinePlayButton();
 });
 
+async function runSmplFileImport(file) {
+  if (!file) return;
+  capturedFrames = []; diagSnapshots = []; diagSampleFrames = []; diagAnomalies = [];
+  rtmPlaybackSeq = []; isPlayingRtm = false; isScanningRtm = true; maxDetectedActors = 1; lastVideoScrubT = -1;
+  currentMediaKind = 'image';
+  currentVideoName = file.name.replace(/\.[^/.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_') || 'smpl_scene';
+  if (el.selEngine) el.selEngine.value = 'cinema_smpl';
+  el.progressFill.style.width = '18%';
+  el.logLine.textContent = `Đang nhập Cinema SMPL "${file.name}"...`;
+  try {
+    const oe = getOneEuroParams(el.oneEuroRange?.value ?? 0.5);
+    const data = await importSmplFile(file, {
+      oneEuro: oe,
+      foot_lock_ik: el.chkFootLockIk ? el.chkFootLockIk.checked : true,
+    });
+    if (!data.ok) throw new Error(data.error || 'Import SMPL thất bại');
+    serverEngineLabel = data.engine || 'Cinema SMPL Import';
+    const frames = data.frames || [];
+    let prevT = -99;
+    for (let i = 0; i < frames.length; i++) {
+      const rf = frames[i];
+      const tVal = Number(rf.t ?? rf.timestamp ?? (i / (data.fps || 24)));
+      const isCut = Boolean(rf.cut || (i === 0) || (tVal - prevT) > 0.45);
+      const solved = processMultiPoseResult(rf, {
+        tOverride: tVal,
+        fps: rf.fps || data.fps || 24,
+        snapInstant: i === 0,
+        isCut,
+        skipMood: true,
+      });
+      if (solved) {
+        prevT = tVal;
+        capturedFrames.push(solved);
+        rtmPlaybackSeq.push({ t: tVal, cut: isCut, actors: solved.actors, cam: solved.cam, solvedMeta: solved.solvedMeta });
+      }
+    }
+    el.mFrames.textContent = String(capturedFrames.length);
+    el.progressFill.style.width = '100%';
+    isScanningRtm = false;
+    if (capturedFrames.length > 0) {
+      el.videoMetaBadge.textContent = `${file.name} (SMPL ${capturedFrames.length}f)`;
+      el.btnPlayPause.disabled = false;
+      el.btnOpenBlender.disabled = false;
+      el.btnExportBlender.disabled = false;
+      el.btnExportRoblox.disabled = false;
+      el.btnSaveDiag.disabled = false;
+      if (typeof enablePostProcessControls === 'function') enablePostProcessControls(true);
+      await syncToRobloxBridge();
+      isPlayingRtm = true;
+      rtmPlayStartMs = performance.now();
+      renderInterpolatedRtmFrame(rtmPlaybackSeq[0].t);
+      el.logLine.textContent = `Đã nhập SMPL "${file.name}" (${capturedFrames.length} khung @ ${data.fps || 24}fps) — đang phát 3D!`;
+    } else {
+      el.logLine.textContent = `File "${file.name}" không có khung SMPL hợp lệ.`;
+    }
+  } catch (err) {
+    console.error(err);
+    isScanningRtm = false;
+    el.progressFill.style.width = '0%';
+    el.logLine.textContent = `Lỗi nhập SMPL: ${err.message || err}`;
+  }
+}
+
+el.btnImportSmpl?.addEventListener('click', () => el.smplFileInput?.click());
+el.smplFileInput?.addEventListener('change', (e) => {
+  const f = e.target.files?.[0];
+  if (f) runSmplFileImport(f);
+  e.target.value = '';
+});
+el.oneEuroRange?.addEventListener('input', () => {
+  if (el.oneEuroVal) el.oneEuroVal.textContent = Number(el.oneEuroRange.value).toFixed(2);
+});
+el.selEngine?.addEventListener('change', () => {
+  if (!el.btnCapture) return;
+  el.btnCapture.textContent = el.selEngine.value === 'cinema_smpl' ? 'Quét Cinema SMPL' : 'Quét & Ghi (GPU)';
+});
+
 el.btnCapture.addEventListener('click', () => {
-  if (el.selEngine.value === 'rtmw3d' || currentMediaKind !== 'video') {
+  if (el.selEngine.value === 'rtmw3d' || el.selEngine.value === 'cinema_smpl' || currentMediaKind !== 'video') {
     runRtmw3dServerScan();
     return;
   }
@@ -2377,13 +2048,13 @@ el.btnCapture.addEventListener('click', () => {
 el.refVideo.addEventListener('ended', async () => {
   if (isCapturing) {
     isCapturing = false; el.btnCapture.disabled = false; el.progressFill.style.width = '100%';
-    if (data.rsi) {
+    if (lastRsiReport) {
       activeRsiContext = {
-        profile_key: data.rsi.profile_key || 'REAL_LIFE_FULL_SOLO_NORMAL_DANCE',
-        profile_tags: data.rsi.profile_tags || { style: 'REAL_LIFE', shot: 'FULL_SOLO', motion: 'NORMAL_DANCE' },
-        ab_status: data.rsi.ab_status || 'Mặc định',
-        total_scans: data.rsi.total_scans ?? data.rsi.total_learned_runs ?? 0,
-        total_user_fixes: data.rsi.total_user_fixes ?? 0,
+        profile_key: lastRsiReport.profile_key || 'REAL_LIFE_FULL_SOLO_NORMAL_DANCE',
+        profile_tags: lastRsiReport.profile_tags || { style: 'REAL_LIFE', shot: 'FULL_SOLO', motion: 'NORMAL_DANCE' },
+        ab_status: lastRsiReport.ab_status || 'Mặc định',
+        total_scans: lastRsiReport.total_scans ?? lastRsiReport.total_learned_runs ?? 0,
+        total_user_fixes: lastRsiReport.total_user_fixes ?? 0,
       };
       renderRsiContextLine();
     }
@@ -2415,836 +2086,18 @@ function downloadText(filename, text) {
 // ============================================================
 function generateBlenderPythonScript() {
   const payload = buildCompactPayload();
-  const useAutoCam = el.chkAutoCam.checked;
-  const assetPathJson = JSON.stringify(loadedRobloxAsset ? loadedRobloxAsset.primary_path : '');
-  const assetExtJson = JSON.stringify(loadedRobloxAsset ? loadedRobloxAsset.primary_ext : '');
-  const sceneSetJson = JSON.stringify(loadedSceneSet || null);
-  const playFps = Math.max(24, parseInt(el.selScanFps?.value, 10) || 24);
-  const moodHex = {
-    sky: '#' + scene.background.getHexString(),
-    floor: '#' + floor.material.color.getHexString(),
-    key: '#' + keyLight.color.getHexString(),
-  };
-
-  return `# ==============================================================================
-
-# ROBLOX CINEMA MOCAP STUDIO v8.4 — MULTI-ACTOR ISOLATED ACTIONS + QUAT CONTINUITY
-
-# Calibrated for MrXen0_R15RIG_v1.2.blend (5.0u tall, +Y Front, FK/IK retargeted)
-
-# Zero bpy.ops/context dependency · Separate Action per R15 Actor · Anti-Flip F-Curves
-
-# ==============================================================================
-
-import bpy, bmesh, math, os
-
-from mathutils import Euler, Matrix, Vector
-
-
-
-null, true, false = None, True, False
-
-FRAMES_DATA = ${JSON.stringify(payload.frames)}
-
-MAX_ACTORS = max(1, ${payload.maxActors}, max((len(fr.get("actors", [])) for fr in FRAMES_DATA), default=1))
-
-IS_SHORTS = ${payload.isShorts ? 'True' : 'False'}
-
-USE_AUTO_CAM = ${useAutoCam ? 'True' : 'False'}
-
-ROBLOX_ASSET_PATH = ${assetPathJson}
-
-ROBLOX_ASSET_EXT = ${assetExtJson}
-
-SCENE_SET = ${sceneSetJson}
-
-AUTO_MOOD = ${JSON.stringify(moodHex)}
-
-
-
-# Exact rigid rotation P (det=+1): Three.js (+X Right, +Y Up, +Z Front) -> Blender (-X Right, +Y Front, +Z Up)
-
-P = Matrix(((-1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, 1.0, 0.0)))
-
-P_T = P.transposed()
-
-RIG_SCALE = 2.38  # MrXen0 R15 height (5.0u) / Three.js preview height (2.10m)
-
-
-
-def three_to_blender_vec(v3, scale=RIG_SCALE):
-
-    return Vector((-v3[0] * scale, v3[2] * scale, v3[1] * scale))
-
-
-
-def three_euler_to_bone_quat(r_xyz, bone_rest_m3):
-
-    r_t = Euler((r_xyz[0], r_xyz[1], r_xyz[2]), 'XYZ').to_matrix()
-
-    r_b_world = P @ r_t @ P_T
-
-    r_basis = bone_rest_m3.transposed() @ r_b_world @ bone_rest_m3
-
-    return r_basis.to_quaternion()
-
-
-
-def hex_rgba(h):
-
-    h = h.lstrip('#')
-
-    return (int(h[0:2],16)/255.0, int(h[2:4],16)/255.0, int(h[4:6],16)/255.0, 1.0)
-
-
-
-def remove_obj_safe(obj):
-
-    if not obj: return
-
-    data = obj.data
-
-    bpy.data.objects.remove(obj, do_unlink=True)
-
-    if data and getattr(data, "users", 1) == 0:
-
-        try:
-
-            if isinstance(data, bpy.types.Mesh): bpy.data.meshes.remove(data)
-
-            elif isinstance(data, bpy.types.Armature): bpy.data.armatures.remove(data)
-
-            elif isinstance(data, bpy.types.Camera): bpy.data.cameras.remove(data)
-
-            elif isinstance(data, bpy.types.Light): bpy.data.lights.remove(data)
-
-        except Exception:
-
-            pass
-
-
-
-USING_BLEND_RIG = (ROBLOX_ASSET_EXT == ".blend" and ROBLOX_ASSET_PATH and os.path.exists(ROBLOX_ASSET_PATH))
-
-existing_base = bpy.data.objects.get("Roblox_R15") or next((o for o in bpy.data.objects if o.type == 'ARMATURE' and "_Actor" not in o.name), None)
-
-
-
-# Smart load: only open_mainfile if MrXen0 rig isn't already open (preserves Blender GUI Text Editor on re-run!)
-
-if USING_BLEND_RIG and existing_base is None:
-
-    bpy.ops.wm.open_mainfile(filepath=ROBLOX_ASSET_PATH)
-
-elif not USING_BLEND_RIG and existing_base is None:
-
-    for o in list(bpy.data.objects):
-
-        remove_obj_safe(o)
-
-
-
-scene = bpy.context.scene
-
-
-
-# Clean up any leftover MrXen0 showcase planes or previous script runs so re-running is 100% idempotent
-
-for old_col_name in [c.name for c in list(bpy.data.collections) if c.name.startswith("Actor_") or c.name == "AI_3D_Scene_Set"]:
-
-    col = bpy.data.collections.get(old_col_name)
-
-    if col:
-
-        for o in list(col.objects):
-
-            remove_obj_safe(o)
-
-        bpy.data.collections.remove(col)
-
-
-
-for o in list(bpy.data.objects):
-
-    if (
-
-        "_Actor" in o.name
-
-        or o.name.startswith("Plane")
-
-        or o.name in ("Studio_Floor", "Cinema_Cam", "Cinema_Cam_Target", "Cinema_Key_Light", "Cinema_Fill_Light", "Cinema_Rim_Light")
-
-    ):
-
-        remove_obj_safe(o)
-
-
-
-for act in list(bpy.data.actions):
-
-    if act.name.startswith("Mocap_Actor") or act.name.startswith("Mocap_Cam"):
-
-        bpy.data.actions.remove(act)
-
-
-
-scene.render.engine = 'BLENDER_EEVEE_NEXT' if 'BLENDER_EEVEE_NEXT' in bpy.types.RenderSettings.bl_rna.properties['engine'].enum_items else 'BLENDER_EEVEE'
-
-scene.render.fps = ${playFps}
-
-scene.render.resolution_x = 1080 if IS_SHORTS else 1920
-
-scene.render.resolution_y = 1920 if IS_SHORTS else 1080
-
-scene.eevee.taa_render_samples = 32
-
-scene.render.use_simplify = True
-
-scene.render.simplify_subdivision = 1
-
-scene.view_settings.view_transform = 'AgX'
-
-
-
-# World & Context-Free Studio Floor (pure bmesh — zero bpy.ops / active_object errors!)
-
-world = scene.world or bpy.data.worlds.new("CinemaWorld")
-
-scene.world = world; world.use_nodes = True
-
-bg = world.node_tree.nodes.get("Background")
-
-sky_hex = (SCENE_SET.get("world", {}).get("skyColor") if SCENE_SET else None) or AUTO_MOOD["sky"]
-
-if bg:
-
-    bg.inputs[0].default_value = hex_rgba(sky_hex)
-
-    bg.inputs[1].default_value = 0.55
-
-
-
-def create_bmesh_object(name, build_fn, loc=(0, 0, 0), rot_euler=(0, 0, 0), col=None):
-
-    me = bpy.data.meshes.new(f"{name}_Mesh")
-
-    bm = bmesh.new()
-
-    build_fn(bm)
-
-    bm.to_mesh(me)
-
-    bm.free()
-
-    obj = bpy.data.objects.new(name, me)
-
-    (col or scene.collection).objects.link(obj)
-
-    obj.location = loc
-
-    obj.rotation_euler = rot_euler
-
-    return obj
-
-
-
-fl = create_bmesh_object(
-
-    "Studio_Floor",
-
-    lambda bm: bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=40.0),
-
-    loc=(0, 0, 0),
-
-)
-
-fm = bpy.data.materials.new("FloorMat"); fm.use_nodes = True
-
-fl_hex = (SCENE_SET.get("world", {}).get("floorColor") if SCENE_SET else None) or AUTO_MOOD["floor"]
-
-fm.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = hex_rgba(fl_hex)
-
-fm.node_tree.nodes["Principled BSDF"].inputs["Roughness"].default_value = 0.85
-
-fl.data.materials.append(fm)
-
-
-
-def add_light(name, loc, target_loc, energy, color, size=6.0):
-
-    ld = bpy.data.lights.new(name=name, type='AREA')
-
-    ld.energy, ld.color, ld.size = energy, color[:3], size
-
-    lo = bpy.data.objects.new(name=name, object_data=ld)
-
-    scene.collection.objects.link(lo)
-
-    lo.location = loc
-
-    direction = Vector(target_loc) - Vector(loc)
-
-    lo.rotation_euler = direction.to_track_quat('-Z', 'Y').to_euler()
-
-
-
-# 3-Point Cinema Lighting oriented for +Y Front MrXen0 rig
-
-add_light("Cinema_Key_Light", (-8.0, 10.0, 12.0), (0, 0, 3.0), 1400, hex_rgba(AUTO_MOOD["key"]), 7.0)
-
-add_light("Cinema_Fill_Light", (9.5, 7.5, 6.5), (0, 0, 3.0), 500, (0.86, 0.92, 1.0), 9.0)
-
-add_light("Cinema_Rim_Light", (4.5, -10.0, 9.5), (0, 0, 3.5), 1800, (1.0, 1.0, 1.0), 5.0)
-
-
-
-# Context-Free AI 3D Scene Props (if scene_set.json was created)
-
-if SCENE_SET and SCENE_SET.get("props"):
-
-    set_col = bpy.data.collections.new("AI_3D_Scene_Set")
-
-    scene.collection.children.link(set_col)
-
-    for idx, p in enumerate(SCENE_SET["props"]):
-
-        bloc = tuple(three_to_blender_vec(p.get("pos", [0, 0.5, -2])))
-
-        sz = [v * RIG_SCALE for v in p.get("size", [1, 1, 1])]
-
-        ptype = p.get("type", "box")
-
-        if ptype == "point_light":
-
-            ld = bpy.data.lights.new(name=f"SetLight_{idx}", type='POINT')
-
-            ld.energy = p.get("energy", 80) * 180
-
-            ld.color = hex_rgba(p.get("color", "#FFF3D6"))[:3]
-
-            lo = bpy.data.objects.new(name=f"SetLight_{idx}", object_data=ld)
-
-            set_col.objects.link(lo); lo.location = bloc
-
-            continue
-
-        rot_e = (0, 0, math.radians(p["rotY"])) if p.get("rotY") else (0, 0, 0)
-
-        label = p.get("label", f"Prop_{idx}")
-
-        if ptype == "cylinder":
-
-            obj = create_bmesh_object(label, lambda bm, s=sz: bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=24, radius1=s[0]*0.5, radius2=s[0]*0.5, depth=s[1]), bloc, rot_e, set_col)
-
-        elif ptype == "sphere":
-
-            obj = create_bmesh_object(label, lambda bm, s=sz: bmesh.ops.create_uvsphere(bm, u_segments=24, v_segments=16, radius=s[0]*0.5), bloc, rot_e, set_col)
-
-        else:
-
-            def _make_box(bm, s=sz):
-
-                bmesh.ops.create_cube(bm, size=1.0)
-
-                bmesh.ops.scale(bm, vec=(s[0], s[2], s[1]), verts=bm.verts)
-
-            obj = create_bmesh_object(label, _make_box, bloc, rot_e, set_col)
-
-            bev = obj.modifiers.new("Bevel", type='BEVEL')
-
-            bev.width = min(0.08, min(sz)*0.08); bev.segments = 2
-
-        m = bpy.data.materials.new(f"SetMat_{idx}"); m.use_nodes = True
-
-        b = m.node_tree.nodes["Principled BSDF"]
-
-        b.inputs["Base Color"].default_value = hex_rgba(p.get("color", "#D6D1C4"))
-
-        b.inputs["Roughness"].default_value = p.get("roughness", 0.65)
-
-        obj.data.materials.append(m)
-
-
-
-# ==============================================================================
-
-# MULTI-ACTOR RIG CLONING WITH STRICTLY ISOLATED BLENDER 5.3 ACTIONS PER ACTOR!
-
-# (Fixes the bug where all actors shared MrXen0's default ArmatureAction.001!)
-
-# ==============================================================================
-
-base_arm = bpy.data.objects.get("Roblox_R15") or next((o for o in bpy.data.objects if o.type == 'ARMATURE'), None)
-
-actor_arms = []
-
-actor_Visual_Groups = []  # [[arm_obj, mesh1, ...], ...] for per-actor visibility!
-
-
-
-if base_arm:
-
-    # 1. CRITICAL: Strip MrXen0's pre-existing showcase Action BEFORE cloning so actors NEVER share an Action!
-
-    base_arm.animation_data_create()
-
-    base_arm.animation_data.action = None
-
-    base_arm.location = (0.0, 0.0, 0.0)
-
-    base_arm.rotation_euler = (0.0, 0.0, 0.0)
-
-    base_arm.scale = (1.0, 1.0, 1.0)
-
-    for pb in base_arm.pose.bones:
-
-        pb.location = (0.0, 0.0, 0.0)
-
-        pb.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
-
-        pb.rotation_euler = (0.0, 0.0, 0.0)
-
-        pb.scale = (1.0, 1.0, 1.0)
-
-
-
-    base_meshes = [
-
-        o for o in bpy.data.objects
-
-        if o.type == 'MESH' and "_Actor" not in o.name and not o.name.startswith("WGT") and (
-
-            o.parent == base_arm
-
-            or any(m.type == 'ARMATURE' and m.object == base_arm for m in o.modifiers)
-
-        )
-
-    ]
-
-    actor_arms.append(base_arm)
-
-    actor_Visual_Groups.append([base_arm] + base_meshes)
-
-
-
-    for ai in range(1, MAX_ACTORS):
-
-        act_col = bpy.data.collections.new(f"Actor_{ai+1}_R15")
-
-        scene.collection.children.link(act_col)
-
-
-
-        dup_arm = base_arm.copy()
-
-        dup_arm.data = base_arm.data.copy()
-
-        dup_arm.name = f"Roblox_R15_Actor{ai+1}"
-
-        dup_arm.animation_data_create()
-
-        dup_arm.animation_data.action = None  # Force clean slot, NEVER inherit Actor 1's Action!
-
-        act_col.objects.link(dup_arm)
-
-
-
-        if dup_arm.animation_data.drivers:
-
-            for fc in dup_arm.animation_data.drivers:
-
-                for var in fc.driver.variables:
-
-                    for tgt in var.targets:
-
-                        if tgt.id == base_arm:
-
-                            tgt.id = dup_arm
-
-
-
-        dup_group = [dup_arm]
-
-        for bm in base_meshes:
-
-            dm = bm.copy()
-
-            dm.data = bm.data.copy()
-
-            dm.name = f"{bm.name}_Actor{ai+1}"
-
-            if bm.animation_data:
-
-                dm.animation_data_clear()
-
-            if bm.parent == base_arm:
-
-                dm.parent = dup_arm
-
-                dm.parent_type = bm.parent_type
-
-                dm.parent_bone = bm.parent_bone
-
-                dm.matrix_parent_inverse = bm.matrix_parent_inverse.copy()
-
-            for mod in dm.modifiers:
-
-                if mod.type == 'ARMATURE' and mod.object == base_arm:
-
-                    mod.object = dup_arm
-
-            act_col.objects.link(dm)
-
-            dup_group.append(dm)
-
-
-
-        actor_arms.append(dup_arm)
-
-        actor_Visual_Groups.append(dup_group)
-
-
-
-# 2. Assign a BRAND-NEW, UNIQUE Action to EVERY single Actor (Actor 1, Actor 2, ...)
-
-MRXENO_EXACT_MAP = {
-
-    "lt": "TORSO",
-
-    "ut": "UpTorso",
-
-    "hd": "HEAD",
-
-    "lua": "FK_UpperArm.L", "lla": "FK_LowerArm.L",
-
-    "rua": "FK_UpperArm.R", "rla": "FK_LowerArm.R",
-
-    "lul": "FK_UpperLeg.L", "lll": "FK_LowerLeg.L",
-
-    "rul": "FK_UpperLeg.R", "rll": "FK_LowerLeg.R",
-
-}
-
-
-
-arm_rest_m3 = []
-
-for ai, arm_obj in enumerate(actor_arms):
-
-    arm_obj.show_in_front = False
-
-    arm_obj.animation_data_create()
-
-    unique_act = bpy.data.actions.new(name=f"Mocap_Actor{ai+1}_Action")
-
-    arm_obj.animation_data.action = unique_act
-
-
-
-    props_bone = arm_obj.pose.bones.get("PROPERTIES")
-
-    if props_bone:
-
-        for pk in ("ARM_IK_FK.L", "ARM_IK_FK.R", "LEG_IK_FK.L", "LEG_IK_FK.R"):
-
-            if pk in props_bone.keys():
-
-                props_bone[pk] = 0.0  # 0.0 = 100% FK Control
-
-                props_bone.keyframe_insert(data_path=f'["{pk}"]', frame=1)
-
-        if "HEAD_FOLLOW" in props_bone.keys():
-
-            props_bone["HEAD_FOLLOW"] = 1.0
-
-
-
-    m3_map = {}
-
-    for pb in arm_obj.pose.bones:
-
-        pb.rotation_mode = 'QUATERNION'
-
-        m3_map[pb.name] = pb.bone.matrix_local.to_3x3().normalized()
-
-        if pb.name.startswith("MCH_SWITCH_"):
-
-            for c in pb.constraints:
-
-                if "IK" in c.name.upper():
-
-                    c.driver_remove("influence")
-
-                    c.influence = 0.0
-
-                    c.mute = True
-
-    arm_rest_m3.append(m3_map)
-
-
-
-# Hide rig widget collection if visible
-
-wgt_col = bpy.data.collections.get("WGTS")
-
-if wgt_col:
-
-    wgt_col.hide_viewport = True
-
-    wgt_col.hide_render = True
-
-
-
-# Cinema Camera on +Y FRONT side tracking group center with its own Action
-
-cam_target = bpy.data.objects.new("Cinema_Cam_Target", None)
-
-scene.collection.objects.link(cam_target)
-
-cam_target.location = (0, 0, 1.35 * RIG_SCALE)
-
-cam_target.animation_data_create()
-
-cam_target.animation_data.action = bpy.data.actions.new(name="Mocap_CamTarget_Action")
-
-
-
-cd = bpy.data.cameras.new("Cinema_Cam"); cd.lens = 45; cd.dof.use_dof = True; cd.dof.focus_object = cam_target; cd.dof.aperture_fstop = 4.0
-
-cd.animation_data_create()
-
-cd.animation_data.action = bpy.data.actions.new(name="Mocap_CamLens_Action")
-
-
-
-co = bpy.data.objects.new("Cinema_Cam", cd); scene.collection.objects.link(co); scene.camera = co
-
-co.animation_data_create()
-
-co.animation_data.action = bpy.data.actions.new(name="Mocap_Cam_Action")
-
-tr = co.constraints.new(type='TRACK_TO'); tr.target = cam_target; tr.track_axis = 'TRACK_NEGATIVE_Z'; tr.up_axis = 'UP_Y'
-
-
-
-# ==============================================================================
-
-# 3. KEYFRAME INSERTION WITH QUATERNION HEMISPHERE CONTINUITY + PER-ACTOR VISIBILITY
-
-# (Prevents 360-degree F-curve flips on interpolated frames & hides absent actors!)
-
-# ==============================================================================
-
-prev_quats = [{} for _ in actor_arms]
-
-prev_vis = [None for _ in actor_arms]
-
-cut_frames = set()
-
-max_f = 1
-
-t0_offset = FRAMES_DATA[0]["t"] if FRAMES_DATA else 0.0
-
-
-
-for idx_it, it in enumerate(FRAMES_DATA):
-
-    f = max(1, int(round((it.get("t", 0.0) - t0_offset) * ${playFps})) + 1)
-
-    if f > max_f: max_f = f
-
-    is_cut = bool(it.get("cut", False)) and idx_it > 0
-
-    if is_cut:
-
-        cut_frames.add(f)
-
-
-
-    present_ids = {}
-
-    for rank, a_data in enumerate(it.get("actors", [])):
-
-        aid = a_data.get("id", rank)
-
-        if 0 <= aid < len(actor_arms):
-
-            present_ids[aid] = a_data
-
-
-
-    for aid, arm_obj in enumerate(actor_arms):
-
-        is_present = aid in present_ids
-
-        # Toggle visibility cleanly when clip cuts between 1-actor and multi-actor shots
-
-        if prev_vis[aid] != is_present:
-
-            hide_flag = not is_present
-
-            for g_obj in actor_Visual_Groups[aid]:
-
-                if g_obj != arm_obj:
-
-                    g_obj.hide_viewport = hide_flag
-
-                    g_obj.hide_render = hide_flag
-
-                    g_obj.keyframe_insert(data_path="hide_viewport", frame=f)
-
-                    g_obj.keyframe_insert(data_path="hide_render", frame=f)
-
-            prev_vis[aid] = is_present
-
-
-
-        if not is_present:
-
-            continue
-
-
-
-        a_data = present_ids[aid]
-
-        m3_map = arm_rest_m3[aid]
-
-        q_hist = prev_quats[aid]
-
-
-
-        if "root" in a_data:
-
-            arm_obj.location = three_to_blender_vec(a_data["root"], RIG_SCALE)
-
-            arm_obj.keyframe_insert(data_path="location", frame=f)
-
-
-
-        for k, bname in MRXENO_EXACT_MAP.items():
-
-            pb = arm_obj.pose.bones.get(bname)
-
-            if pb and k in a_data:
-
-                q = three_euler_to_bone_quat(a_data[k], m3_map[bname])
-
-                # Enforce shortest-arc hemisphere continuity (q vs -q) so in-between frames NEVER spin 360°!
-
-                if not is_cut and bname in q_hist and q_hist[bname].dot(q) < 0.0:
-
-                    q.negate()
-
-                q_hist[bname] = q.copy()
-
-                pb.rotation_quaternion = q
-
-                pb.keyframe_insert(data_path="rotation_quaternion", frame=f)
-
-
-
-    if USE_AUTO_CAM and "cam" in it:
-
-        c = it["cam"]
-
-        co.location = three_to_blender_vec([c["panX"], c["tiltY"], c["distZ"]], RIG_SCALE)
-
-        co.keyframe_insert(data_path="location", frame=f)
-
-        cam_target.location = three_to_blender_vec([c.get("targetX", 0), max(0.85, c["tiltY"] - 0.15), c.get("targetZ", 0)], RIG_SCALE)
-
-        cam_target.keyframe_insert(data_path="location", frame=f)
-
-        cd.lens = c["focal"]; cd.keyframe_insert(data_path="lens", frame=f)
-
-
-
-# Use LINEAR interpolation on mocap F-curves (and CONSTANT right before scene cuts) to eliminate Bezier overshoot!
-
-def iter_action_fcurves(act):
-
-    if not act: return
-
-    if hasattr(act, "fcurves") and len(act.fcurves) > 0:
-
-        for fc in act.fcurves: yield fc
-
-    elif hasattr(act, "layers"):
-
-        for layer in act.layers:
-
-            for strip in getattr(layer, "strips", []):
-
-                for cb in getattr(strip, "channelbags", []):
-
-                    for fc in getattr(cb, "fcurves", []):
-
-                        yield fc
-
-
-
-for act in bpy.data.actions:
-
-    if act.name.startswith("Mocap_"):
-
-        is_vis_act = False
-
-        for fc in iter_action_fcurves(act):
-
-            is_hide = "hide_" in getattr(fc, "data_path", "")
-
-            kps = fc.keyframe_points
-
-            n_kp = len(kps)
-
-            for idx_kp, kp in enumerate(kps):
-
-                if is_hide:
-
-                    kp.interpolation = 'CONSTANT'
-
-                elif idx_kp + 1 < n_kp and int(round(kps[idx_kp + 1].co.x)) in cut_frames:
-
-                    kp.interpolation = 'CONSTANT'
-
-                else:
-
-                    kp.interpolation = 'LINEAR'
-
-
-
-scene.frame_start, scene.frame_end = 1, max_f
-
-scene.frame_set(1)
-
-
-
-# Switch open 3D Viewports to Material Preview + Camera View so colors & both R15 actors show immediately!
-
-if getattr(bpy.context, "window_manager", None):
-
-    for win in bpy.context.window_manager.windows:
-
-        for area in win.screen.areas:
-
-            if area.type == 'VIEW_3D':
-
-                for space in area.spaces:
-
-                    if space.type == 'VIEW_3D':
-
-                        space.shading.type = 'MATERIAL'
-
-                        if space.region_3d:
-
-                            space.region_3d.view_perspective = 'CAMERA'
-
-
-
-print(f"EXACT MRXEN0 MULTI-ACTOR v8.4 ({len(actor_arms)} R15 · {max_f} frames · Separate Actions) IMPORTED OK!")
-
-`;
+  return exportBlenderScript(payload, {
+    useAutoCam: el.chkAutoCam.checked,
+    assetPath: loadedRobloxAsset ? loadedRobloxAsset.primary_path : '',
+    assetExt: loadedRobloxAsset ? loadedRobloxAsset.primary_ext : '',
+    sceneSet: loadedSceneSet || null,
+    playFps: Math.max(24, parseInt(el.selScanFps?.value, 10) || 24),
+    moodHex: {
+      sky: '#' + scene.background.getHexString(),
+      floor: '#' + floor.material.color.getHexString(),
+      key: '#' + keyLight.color.getHexString(),
+    },
+  });
 }
 
 el.btnSaveDiag.addEventListener('click', () => uploadDiagnosticLog(true));
@@ -3269,61 +2122,7 @@ el.btnOpenBlender.addEventListener('click', async () => {
 el.btnExportRoblox.addEventListener('click', async () => {
   await syncToRobloxBridge();
   const payload = buildCompactPayload();
-  const rows = payload.frames
-    .map((f) => {
-      const fmt = (a) => `{${a.join(',')}}`;
-      return `  {t=${f.t}, lt=${fmt(f.lt)}, ut=${fmt(f.ut)}, hd=${fmt(f.hd)}, lua=${fmt(f.lua)}, lla=${fmt(f.lla)}, rua=${fmt(f.rua)}, rla=${fmt(f.rla)}, lul=${fmt(f.lul)}, lll=${fmt(f.lll)}, rul=${fmt(f.rul)}, rll=${fmt(f.rll)}}`;
-    })
-    .join(',\n');
-  const luaScript = `-- ROBLOX CINEMA MOCAP v4.0 (R15 KEYFRAMESEQUENCE)
-
-local ServerStorage = game:GetService("ServerStorage")
-
-local frames = {
-
-${rows}
-
-}
-
-local ks = Instance.new("KeyframeSequence")
-
-ks.Name = "CinemaMocap_${currentVideoName}"
-
-ks.Loop = false
-
-ks.Priority = Enum.AnimationPriority.Action2
-
-local function makePose(name, rot, parent)
-
-	local p = Instance.new("Pose"); p.Name = name; p.Weight = 1; p.CFrame = CFrame.Angles(rot[1], rot[2], rot[3]); p.Parent = parent; return p
-
-end
-
-for _, f in ipairs(frames) do
-
-	local kf = Instance.new("Keyframe"); kf.Time = f.t
-
-	local hrp = Instance.new("Pose"); hrp.Name = "HumanoidRootPart"; hrp.Parent = kf
-
-	local lt = makePose("LowerTorso", f.lt, hrp); local ut = makePose("UpperTorso", f.ut, lt); makePose("Head", f.hd, ut)
-
-	local lua = makePose("LeftUpperArm", f.lua, ut); makePose("LeftLowerArm", f.lla, lua)
-
-	local rua = makePose("RightUpperArm", f.rua, ut); makePose("RightLowerArm", f.rla, rua)
-
-	local lul = makePose("LeftUpperLeg", f.lul, lt); makePose("LeftLowerLeg", f.lll, lul)
-
-	local rul = makePose("RightUpperLeg", f.rul, lt); makePose("RightLowerLeg", f.rll, rul)
-
-	kf.Parent = ks
-
-end
-
-ks.Parent = ServerStorage
-
-print("Da tao xong KeyframeSequence: ServerStorage." .. ks.Name)
-
-`;
+  const luaScript = exportRobloxLua(payload, currentVideoName);
   downloadText(`Roblox_R15_${currentVideoName}.lua`, luaScript);
 });
 
@@ -3375,7 +2174,9 @@ function syncActorJointFromQuat(frameObj, actorSnap, key, q) {
   const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
   const arr = [Number(e.x.toFixed(4)), Number(e.y.toFixed(4)), Number(e.z.toFixed(4))];
   actorSnap.pose[key] = arr;
-  if (actorSnap.quats && actorSnap.quats[key]) actorSnap.quats[key].copy(q);
+  if (!actorSnap.quats) actorSnap.quats = {};
+  if (actorSnap.quats[key]) actorSnap.quats[key].copy(q);
+  else actorSnap.quats[key] = q.clone();
   if (actorSnap.id === 0 && frameObj.pose) frameObj.pose[key] = [...arr];
 }
 
@@ -3445,12 +2246,12 @@ function postScanStabilizeAllActors() {
     for (const a of (fr.actors || [])) actorIds.add(a.id);
   }
   for (const aid of actorIds) {
-    // Pass 1: Anatomical arm humanization (elbow hinge + anti-torso-clip)
+    // Pass 1: Anatomical arm humanization (skipped for SMPL frames)
     let prevArm = null;
     for (const fr of capturedFrames) {
       if (fr.cut) prevArm = null;
       const a = (fr.actors || []).find((x) => x.id === aid);
-      if (!a) continue;
+      if (!a || a.poseSource === 'smpl' || a.source === 'smpl') continue;
       prevArm = humanizeActorArms(a, fr, prevArm);
     }
     // Pass 2: 2-round Quaternion SLERP Despiker (kills 55-120 deg 1-frame snaps)
@@ -4175,7 +2976,7 @@ el.btnApplyAiFixes?.addEventListener('click', async () => {
   }
 });
 
-// Auto-restore last scanned mocap from server on page reload (so Ctrl+F5 never loses your work!)
+// Auto-restore last scanned mocap from server on page reload (supports both 19-joint mocap_v2 and legacy 11-joint!)
 async function restoreLatestMocapFromServer() {
   try {
     const res = await fetch('/api/latest_mocap');
@@ -4183,41 +2984,12 @@ async function restoreLatestMocapFromServer() {
     if (!out.ok || !out.data || !Array.isArray(out.data.frames) || out.data.frames.length === 0) return;
     if (capturedFrames.length > 0) return;
 
-    const d = out.data;
-    const toQ = (arr) => new THREE.Quaternion().setFromEuler(new THREE.Euler(arr[0], arr[1], arr[2], 'XYZ'));
-    const unpackActor = (a) => {
-      const pose = {
-        rootPos: [...a.root],
-        lowerTorso: [...a.lt], upperTorso: [...a.ut], head: [...a.hd],
-        leftUpperArm: [...a.lua], leftLowerArm: [...a.lla],
-        rightUpperArm: [...a.rua], rightLowerArm: [...a.rla],
-        leftUpperLeg: [...a.lul], leftLowerLeg: [...a.lll],
-        rightUpperLeg: [...a.rul], rightLowerLeg: [...a.rll],
-      };
-      const quats = {};
-      for (const k of Object.keys(pose)) {
-        if (k !== 'rootPos') quats[k] = toQ(pose[k]);
-      }
-      return { id: a.id ?? 0, pose, quats };
-    };
-
-    currentVideoName = d.scene || currentVideoName;
-    maxDetectedActors = d.maxActors || 1;
-    capturedFrames = [];
-    rtmPlaybackSeq = [];
-
-    for (const fr of d.frames) {
-      const actorSnaps = (fr.actors && fr.actors.length ? fr.actors : [{ id: 0, ...fr }]).map(unpackActor);
-      const item = {
-        t: fr.t,
-        cut: Boolean(fr.cut),
-        pose: JSON.parse(JSON.stringify(actorSnaps[0].pose)),
-        actors: actorSnaps,
-        cam: fr.cam,
-      };
-      capturedFrames.push(item);
-      rtmPlaybackSeq.push({ t: fr.t, cut: item.cut, actors: actorSnaps, cam: fr.cam });
-    }
+    const unpacked = unpackMocapPayload(out.data, THREE);
+    if (!unpacked.capturedFrames.length) return;
+    currentVideoName = unpacked.scene || currentVideoName;
+    maxDetectedActors = unpacked.maxActors || 1;
+    capturedFrames = unpacked.capturedFrames;
+    rtmPlaybackSeq = unpacked.rtmPlaybackSeq;
 
     if (capturedFrames.length > 2 && typeof postScanStabilizeAllActors === 'function') {
       postScanStabilizeAllActors();
@@ -4459,11 +3231,7 @@ const gizmoHelper = typeof gizmo.getHelper === 'function' ? gizmo.getHelper() : 
 scene.add(gizmoHelper);
 gizmo.detach();
 
-const GIZMO_JOINT_KEYS = [
-  'leftUpperArm', 'leftLowerArm', 'rightUpperArm', 'rightLowerArm',
-  'upperTorso', 'lowerTorso', 'head',
-  'leftUpperLeg', 'leftLowerLeg', 'rightUpperLeg', 'rightLowerLeg',
-];
+const GIZMO_JOINT_KEYS = [...JOINT_KEYS];
 
 function updateGizmoAttachment() {
   if (!el.chkGizmo3d?.checked || capturedFrames.length === 0) {
@@ -4518,7 +3286,7 @@ gizmo.addEventListener('objectChange', () => {
   } else if (actorObj.rig[jKey]) {
     const q = actorObj.rig[jKey].quaternion.clone();
     syncActorJointFromQuat(f, a, jKey, q);
-    applyScapulaFollow(actorObj.rig);
+    computeScapulaFollow(actorObj.rig);
   }
   syncKfEditorFromFrame(kfCurrentIdx);
   if (typeof drawKfTimeline === 'function') drawKfTimeline();
@@ -4728,17 +3496,6 @@ gizmo.addEventListener('objectChange', () => {
 });
 for (const sl of [el.kfSlideX, el.kfSlideY, el.kfSlideZ]) {
   sl?.addEventListener('input', () => {
-    if (data.rsi) {
-      activeRsiContext = {
-        profile_key: data.rsi.profile_key || 'REAL_LIFE_FULL_SOLO_NORMAL_DANCE',
-        profile_tags: data.rsi.profile_tags || { style: 'REAL_LIFE', shot: 'FULL_SOLO', motion: 'NORMAL_DANCE' },
-        ab_status: data.rsi.ab_status || 'Mặc định',
-        total_scans: data.rsi.total_scans ?? data.rsi.total_learned_runs ?? 0,
-        total_user_fixes: data.rsi.total_user_fixes ?? 0,
-      };
-      renderRsiContextLine();
-    }
-
     if (capturedFrames.length > 0) {
       userMarkedKeys.add(kfCurrentIdx);
       drawKfTimeline();

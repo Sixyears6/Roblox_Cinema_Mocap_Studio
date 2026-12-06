@@ -1,29 +1,13 @@
 import * as THREE from './vendor/three/build/three.module.js';
+import rigConfig from './rig_config.json' with { type: 'json' };
+import { QuaternionOneEuroFilter, smoothstep } from './motion_filters.js';
 
-export const ROBLOX_STUD_SCALE = 2.38;
-export const RIG_SCALE = 2.38;
+export const RIG_CONFIG = rigConfig;
+export const ROBLOX_STUD_SCALE = rigConfig.ROBLOX_STUD_SCALE;
+export const RIG_SCALE = rigConfig.RIG_SCALE;
 
-export const COMPACT_KEY_MAP = Object.freeze({
-  lowerTorso: 'lt',
-  midTorso: 'mt',
-  upperTorso: 'ut',
-  neck: 'nk',
-  head: 'hd',
-  leftClavicle: 'lc',
-  leftUpperArm: 'lua',
-  leftLowerArm: 'lla',
-  leftHand: 'lh',
-  rightClavicle: 'rc',
-  rightUpperArm: 'rua',
-  rightLowerArm: 'rla',
-  rightHand: 'rh',
-  leftUpperLeg: 'lul',
-  leftLowerLeg: 'lll',
-  leftFoot: 'lf',
-  rightUpperLeg: 'rul',
-  rightLowerLeg: 'rll',
-  rightFoot: 'rf',
-});
+export const COMPACT_KEY_MAP = Object.freeze({ ...rigConfig.COMPACT_KEY_MAP });
+export const R15_CORE_JOINTS = Object.freeze([...rigConfig.R15_CORE_JOINTS]);
 
 export const SHORT_TO_JOINT_MAP = Object.freeze(
   Object.fromEntries(Object.entries(COMPACT_KEY_MAP).map(([k, v]) => [v, k]))
@@ -155,7 +139,7 @@ export function clampSwingCone(qIn, axisIn, maxSwingRad) {
   return clampSwingTwist(qIn, axisIn, maxSwingRad, -Math.PI, Math.PI);
 }
 
-export function aimWithPole(boneRestAxis, targetDir, frontRestAxis, poleDir) {
+export function aimWithPole(boneRestAxis, targetDir, frontRestAxis, poleDir, prevPoleDir = null) {
   const r1 = sanitizeVec3(boneRestAxis, DOWN_VEC);
   if (r1.lengthSq() < 1e-12) r1.set(0, -1, 0);
   r1.normalize();
@@ -174,7 +158,34 @@ export function aimWithPole(boneRestAxis, targetDir, frontRestAxis, poleDir) {
   t1.normalize();
 
   const t2 = sanitizeVec3(poleDir, r2);
+  if (t2.lengthSq() > 1e-12) t2.normalize();
   t2.addScaledVector(t1, -t2.dot(t1));
+  const rawProjLen = t2.length();
+
+  // Temporal pole-vector continuity near collinear singularity:
+  // When poleDir is nearly parallel to targetDir, smoothly interpolate from prevPoleDir.
+  if (prevPoleDir && rawProjLen < 0.28) {
+    const prevOrtho = sanitizeVec3(prevPoleDir, r2);
+    prevOrtho.addScaledVector(t1, -prevOrtho.dot(t1));
+    if (prevOrtho.lengthSq() > 1e-8) {
+      prevOrtho.normalize();
+      if (rawProjLen < 1e-4) {
+        t2.copy(prevOrtho);
+      } else {
+        const curN = t2.clone().divideScalar(rawProjLen);
+        const w = smoothstep((rawProjLen - 0.05) / 0.23);
+        // Prevent 180-deg flip when noise crosses collinearity
+        if (curN.dot(prevOrtho) < -0.5 && rawProjLen < 0.14) {
+          t2.copy(prevOrtho);
+        } else {
+          t2.lerpVectors(prevOrtho, curN, w);
+          t2.addScaledVector(t1, -t2.dot(t1));
+          if (t2.lengthSq() < 1e-8) t2.copy(prevOrtho);
+        }
+      }
+    }
+  }
+
   if (t2.lengthSq() < 1e-8) {
     t2.copy(r2).addScaledVector(t1, -r2.dot(t1));
     if (t2.lengthSq() < 1e-8) {
@@ -229,8 +240,9 @@ export function basisQuatFromLeftUp(leftVec, upVec) {
 
 export function createSkeletonHierarchy(ThreeNs = THREE, slotIndex = 0) {
   const T = ThreeNs;
+  const bl = rigConfig.boneLengths;
   const root = new T.Group();
-  root.position.set(0, 1.0, 0);
+  root.position.set(0, bl.baseRootY, 0);
   root.visible = slotIndex === 0;
 
   const lowerTorso = new T.Group();
@@ -238,15 +250,15 @@ export function createSkeletonHierarchy(ThreeNs = THREE, slotIndex = 0) {
   root.add(lowerTorso);
 
   const midTorso = new T.Group();
-  midTorso.position.set(0, 0.13, 0);
+  midTorso.position.set(0, bl.midTorsoY, 0);
   lowerTorso.add(midTorso);
 
   const upperTorso = new T.Group();
-  upperTorso.position.set(0, 0.24, 0);
+  upperTorso.position.set(0, bl.upperTorsoY, 0);
   midTorso.add(upperTorso);
 
   const neck = new T.Group();
-  neck.position.set(0, 0.39, 0);
+  neck.position.set(0, bl.neckY, 0);
   upperTorso.add(neck);
 
   const head = new T.Group();
@@ -255,61 +267,61 @@ export function createSkeletonHierarchy(ThreeNs = THREE, slotIndex = 0) {
 
   // Character LEFT = +X, Character RIGHT = -X (when facing +Z)
   const leftClavicle = new T.Group();
-  leftClavicle.position.set(0.18, 0.30, 0);
+  leftClavicle.position.set(bl.clavicleOffset[0], bl.clavicleOffset[1], bl.clavicleOffset[2]);
   upperTorso.add(leftClavicle);
 
   const leftUpperArm = new T.Group();
-  leftUpperArm.position.set(0.23, -0.08, 0);
-  leftUpperArm.userData.restPos = [0.23, -0.08, 0];
+  leftUpperArm.position.set(bl.upperArmRestOffset[0], bl.upperArmRestOffset[1], bl.upperArmRestOffset[2]);
+  leftUpperArm.userData.restPos = [...bl.upperArmRestOffset];
   leftClavicle.add(leftUpperArm);
 
   const leftLowerArm = new T.Group();
-  leftLowerArm.position.set(0, -0.41, 0);
+  leftLowerArm.position.set(0, -bl.UPPER_ARM_LEN, 0);
   leftUpperArm.add(leftLowerArm);
 
   const leftHand = new T.Group();
-  leftHand.position.set(0, -0.32, 0);
+  leftHand.position.set(0, -bl.LOWER_ARM_LEN, 0);
   leftLowerArm.add(leftHand);
 
   const rightClavicle = new T.Group();
-  rightClavicle.position.set(-0.18, 0.30, 0);
+  rightClavicle.position.set(-bl.clavicleOffset[0], bl.clavicleOffset[1], bl.clavicleOffset[2]);
   upperTorso.add(rightClavicle);
 
   const rightUpperArm = new T.Group();
-  rightUpperArm.position.set(-0.23, -0.08, 0);
-  rightUpperArm.userData.restPos = [-0.23, -0.08, 0];
+  rightUpperArm.position.set(-bl.upperArmRestOffset[0], bl.upperArmRestOffset[1], bl.upperArmRestOffset[2]);
+  rightUpperArm.userData.restPos = [-bl.upperArmRestOffset[0], bl.upperArmRestOffset[1], bl.upperArmRestOffset[2]];
   rightClavicle.add(rightUpperArm);
 
   const rightLowerArm = new T.Group();
-  rightLowerArm.position.set(0, -0.41, 0);
+  rightLowerArm.position.set(0, -bl.UPPER_ARM_LEN, 0);
   rightUpperArm.add(rightLowerArm);
 
   const rightHand = new T.Group();
-  rightHand.position.set(0, -0.32, 0);
+  rightHand.position.set(0, -bl.LOWER_ARM_LEN, 0);
   rightLowerArm.add(rightHand);
 
   const leftUpperLeg = new T.Group();
-  leftUpperLeg.position.set(0.205, -0.12, 0);
+  leftUpperLeg.position.set(bl.hipOffset[0], bl.hipOffset[1], bl.hipOffset[2]);
   lowerTorso.add(leftUpperLeg);
 
   const leftLowerLeg = new T.Group();
-  leftLowerLeg.position.set(0, -0.42, 0);
+  leftLowerLeg.position.set(0, -bl.UPPER_LEG_LEN, 0);
   leftUpperLeg.add(leftLowerLeg);
 
   const leftFoot = new T.Group();
-  leftFoot.position.set(0, -0.32, 0);
+  leftFoot.position.set(0, -bl.LOWER_LEG_LEN, 0);
   leftLowerLeg.add(leftFoot);
 
   const rightUpperLeg = new T.Group();
-  rightUpperLeg.position.set(-0.205, -0.12, 0);
+  rightUpperLeg.position.set(-bl.hipOffset[0], bl.hipOffset[1], bl.hipOffset[2]);
   lowerTorso.add(rightUpperLeg);
 
   const rightLowerLeg = new T.Group();
-  rightLowerLeg.position.set(0, -0.42, 0);
+  rightLowerLeg.position.set(0, -bl.UPPER_LEG_LEN, 0);
   rightUpperLeg.add(rightLowerLeg);
 
   const rightFoot = new T.Group();
-  rightFoot.position.set(0, -0.32, 0);
+  rightFoot.position.set(0, -bl.LOWER_LEG_LEN, 0);
   rightLowerLeg.add(rightFoot);
 
   const quats = {};
@@ -543,7 +555,7 @@ function solveTwoBoneLimb(pA, pB, pC, parentWorldQuat, opts = {}) {
           geomLocal.addScaledVector(vU_local, -geomLocal.dot(vU_local));
           if (geomLocal.lengthSq() > 1e-6) {
             geomLocal.normalize();
-            const wGeom = clamp((bendDeg - 5) / 15, 0, 1);
+            const wGeom = smoothstep((bendDeg - 5) / 17);
             // Keep pole hemisphere consistent with priorPole if nearly opposite during noisy near-straight frames
             if (geomLocal.dot(priorPole) < -0.35 && bendDeg < 34) {
               // stay smooth unless genuine clear bend
@@ -560,12 +572,9 @@ function solveTwoBoneLimb(pA, pB, pC, parentWorldQuat, opts = {}) {
     }
   }
 
-  let qUpper = aimWithPole(DOWN_VEC, vU_local, FWD_VEC, poleRef);
-  if (isLeg) {
-    qUpper = clampSwingTwist(qUpper, DOWN_VEC, 2.48, -1.05, 1.05);
-  } else {
-    qUpper = clampSwingTwist(qUpper, DOWN_VEC, Math.PI, -1.65, 1.65);
-  }
+  let qUpper = aimWithPole(DOWN_VEC, vU_local, FWD_VEC, poleRef, priorPole);
+  const upLim = isLeg ? rigConfig.anatomicalLimits.leftUpperLeg : rigConfig.anatomicalLimits.leftUpperArm;
+  qUpper = clampSwingTwist(qUpper, upLim.axis, upLim.maxSwingRad, upLim.minTwistRad, upLim.maxTwistRad);
 
   const outPoleLocal = FWD_VEC.clone().applyQuaternion(qUpper).normalize();
 
@@ -596,10 +605,23 @@ function solveTwoBoneLimb(pA, pB, pC, parentWorldQuat, opts = {}) {
   }
 
   bendRad = Math.acos(clamp(DOWN_VEC.dot(vL_inUpper), -1, 1));
+  if (!isLeg) {
+    // Clamp elbow flexion strictly to [0, 150] degrees
+    const maxElbowRad = (150 * Math.PI) / 180;
+    if (bendRad > maxElbowRad) {
+      bendRad = maxElbowRad;
+      const sinE = Math.sin(maxElbowRad);
+      const cosE = Math.cos(maxElbowRad);
+      const horizLen = Math.hypot(vL_inUpper.x, vL_inUpper.z);
+      const hx = horizLen > 1e-6 ? vL_inUpper.x / horizLen : 0;
+      const hz = horizLen > 1e-6 ? vL_inUpper.z / horizLen : 1;
+      vL_inUpper.set(hx * sinE, -cosE, hz * sinE).normalize();
+    }
+  }
   let qLower = aimWithPole(DOWN_VEC, vL_inUpper, FWD_VEC, FWD_VEC);
-  qLower = isLeg
-    ? clampSwingTwist(qLower, DOWN_VEC, 2.68, -0.35, 0.35)
-    : clampSwingTwist(qLower, DOWN_VEC, 2.55, -1.45, 1.45);
+  const lowLim = isLeg ? rigConfig.anatomicalLimits.leftLowerLeg : rigConfig.anatomicalLimits.leftLowerArm;
+  const maxSwing = isLeg ? lowLim.maxSwingRad : Math.min(lowLim.maxSwingRad, (150 * Math.PI) / 180);
+  qLower = clampSwingTwist(qLower, lowLim.axis, maxSwing, lowLim.minTwistRad, lowLim.maxTwistRad);
 
   return { qUpper, qLower, bendRad, poleLocal: outPoleLocal };
 }
@@ -645,7 +667,8 @@ function solveHandLocal(
   const palmNormalL = palmNormalW.clone().applyQuaternion(invLower).normalize();
 
   let qHand = aimWithPole(DOWN_VEC, handDirL, restPalm, palmNormalL);
-  qHand = clampSwingTwist(qHand, DOWN_VEC, 1.31, -0.785, 0.785);
+  const hLim = sideSign > 0 ? rigConfig.anatomicalLimits.leftHand : rigConfig.anatomicalLimits.rightHand;
+  qHand = clampSwingTwist(qHand, hLim.axis, hLim.maxSwingRad, hLim.minTwistRad, hLim.maxTwistRad);
   if (extremityBudget < 0.999) {
     qHand = new THREE.Quaternion().slerp(qHand, clamp(extremityBudget, 0, 1));
   }
@@ -694,14 +717,274 @@ function solveFootLocal(
   const upL = ankleUpW.clone().applyQuaternion(invLower).normalize();
 
   let qFoot = aimWithPole(FWD_VEC, fwdL, UP_VEC, upL);
-  qFoot = clampSwingTwist(qFoot, FWD_VEC, 0.96, -0.52, 0.52);
+  const fLim = rigConfig.anatomicalLimits.leftFoot;
+  qFoot = clampSwingTwist(qFoot, fLim.axis, fLim.maxSwingRad, fLim.minTwistRad, fLim.maxTwistRad);
   if (extremityBudget < 0.999) {
     qFoot = new THREE.Quaternion().slerp(qFoot, clamp(extremityBudget, 0, 1));
   }
   return sanitizeQuat(qFoot);
 }
 
+// ------------------------------------------------------------------
+// Rotation-to-Rotation Retargeting: SMPL -> Roblox R15
+// ------------------------------------------------------------------
+const SMPL_TO_R15_REST_OFFSETS = Object.freeze(
+  Object.fromEntries(
+    Object.entries(rigConfig.restPoseCalibration.smplToR15RestOffsets).map(([k, q]) => [
+      k,
+      sanitizeQuat(q),
+    ])
+  )
+);
+
+function parseSmplRotation(val) {
+  if (!val) return new THREE.Quaternion();
+  if (val instanceof THREE.Quaternion) return sanitizeQuat(val);
+  if (Array.isArray(val)) {
+    if (val.length === 4) return sanitizeQuat(val);
+    if (val.length === 3) {
+      const rx = safeNum(val[0], 0);
+      const ry = safeNum(val[1], 0);
+      const rz = safeNum(val[2], 0);
+      const ang = Math.hypot(rx, ry, rz);
+      if (ang < 1e-8) return new THREE.Quaternion();
+      return sanitizeQuat(
+        new THREE.Quaternion().setFromAxisAngle(
+          new THREE.Vector3(rx / ang, ry / ang, rz / ang),
+          ang
+        )
+      );
+    }
+  }
+  if (typeof val === 'object' && ('w' in val || 'x' in val)) {
+    return sanitizeQuat(val);
+  }
+  return new THREE.Quaternion();
+}
+
+function extractSmplQuatMap(smplInput) {
+  const out = {};
+  if (!smplInput || typeof smplInput !== 'object') return out;
+  const names = rigConfig.restPoseCalibration.smpl24Names || [];
+
+  // Format A: smplInput.quats (dict keyed by SMPL or R15 names)
+  const srcDict = smplInput.quats && typeof smplInput.quats === 'object' ? smplInput.quats : smplInput;
+  for (const [k, v] of Object.entries(srcDict)) {
+    if (k === 'transl' || k === 'rootPos' || k === 'foot_contact' || k === 'body_pose' || k === 'rotvecs' || k === 'quats') {
+      continue;
+    }
+    if (v && (v instanceof THREE.Quaternion || Array.isArray(v) || typeof v === 'object')) {
+      out[k] = parseSmplRotation(v);
+    }
+  }
+
+  // Format B: smplInput.body_pose / smplInput.rotvecs
+  // Supports nested [[rx,ry,rz],...] (23 or 24 entries) AND flat numeric arrays
+  // (69 = 23*3 rotvecs, 72 = 24*3 rotvecs, 92 = 23*4 quats, 96 = 24*4 quats).
+  const arr = Array.isArray(smplInput.rotvecs)
+    ? smplInput.rotvecs
+    : Array.isArray(smplInput.body_pose)
+      ? smplInput.body_pose
+      : null;
+  if (arr && arr.length > 0) {
+    if (typeof arr[0] === 'number') {
+      if (arr.length === 69 || arr.length === 92) {
+        const stride = arr.length === 69 ? 3 : 4;
+        if (smplInput.global_orient) out.pelvis = parseSmplRotation(smplInput.global_orient);
+        for (let i = 0; i < 23 && i + 1 < names.length; i++) {
+          out[names[i + 1]] = parseSmplRotation(arr.slice(i * stride, (i + 1) * stride));
+        }
+      } else if (arr.length === 72 || arr.length === 96) {
+        const stride = arr.length === 72 ? 3 : 4;
+        for (let i = 0; i < 24 && i < names.length; i++) {
+          out[names[i]] = parseSmplRotation(arr.slice(i * stride, (i + 1) * stride));
+        }
+      }
+    } else if (arr.length >= 24) {
+      for (let i = 0; i < Math.min(arr.length, names.length); i++) {
+        out[names[i]] = parseSmplRotation(arr[i]);
+      }
+    } else if (arr.length === 23) {
+      if (smplInput.global_orient) out.pelvis = parseSmplRotation(smplInput.global_orient);
+      for (let i = 0; i < 23 && i + 1 < names.length; i++) {
+        out[names[i + 1]] = parseSmplRotation(arr[i]);
+      }
+    }
+  }
+  if (smplInput.global_orient && !out.pelvis) {
+    out.pelvis = parseSmplRotation(smplInput.global_orient);
+  }
+  return out;
+}
+
+/**
+ * Direct Rotation-to-Rotation retargeting from SMPL local joint rotations to
+ * Roblox R15 local quaternions with exact rest-pose basis conjugation:
+ *   q_r15_local = B_parent^-1 * q_smpl_local * B_child
+ * Bypasses aimWithPole; applies only clampSwingTwist anatomical safety limits.
+ */
+export function retargetSmplToR15(smplInput, opts = {}) {
+  const applyLimits = opts.applyLimits !== false;
+  const smplMap = extractSmplQuatMap(smplInput);
+
+  const pick = (...keys) => {
+    for (const k of keys) {
+      if (smplMap[k]) return smplMap[k].clone();
+    }
+    return new THREE.Quaternion();
+  };
+
+  // Compose spine2 * spine3 onto upperTorso when both exist
+  let qUpperTorsoSmpl = pick('spine2', 'upperTorso');
+  if (smplMap.spine2 && smplMap.spine3) {
+    qUpperTorsoSmpl = smplMap.spine2.clone().multiply(smplMap.spine3).normalize();
+  } else if (!smplMap.spine2 && smplMap.spine3) {
+    qUpperTorsoSmpl = smplMap.spine3.clone();
+  }
+
+  const rawByR15 = {
+    lowerTorso: pick('pelvis', 'global_orient', 'lowerTorso'),
+    midTorso: pick('spine1', 'midTorso'),
+    upperTorso: qUpperTorsoSmpl,
+    neck: pick('neck'),
+    head: pick('head'),
+    leftClavicle: pick('left_collar', 'leftClavicle'),
+    leftUpperArm: pick('left_shoulder', 'leftUpperArm'),
+    leftLowerArm: pick('left_elbow', 'leftLowerArm'),
+    leftHand: pick('left_wrist', 'left_hand', 'leftHand'),
+    rightClavicle: pick('right_collar', 'rightClavicle'),
+    rightUpperArm: pick('right_shoulder', 'rightUpperArm'),
+    rightLowerArm: pick('right_elbow', 'rightLowerArm'),
+    rightHand: pick('right_wrist', 'right_hand', 'rightHand'),
+    leftUpperLeg: pick('left_hip', 'leftUpperLeg'),
+    leftLowerLeg: pick('left_knee', 'leftLowerLeg'),
+    leftFoot: pick('left_ankle', 'left_foot', 'leftFoot'),
+    rightUpperLeg: pick('right_hip', 'rightUpperLeg'),
+    rightLowerLeg: pick('right_knee', 'rightLowerLeg'),
+    rightFoot: pick('right_ankle', 'right_foot', 'rightFoot'),
+  };
+
+  const parentMap = rigConfig.restPoseCalibration.r15ParentMap;
+  const limits = rigConfig.anatomicalLimits || {};
+  const quats = {};
+
+  for (const k of JOINT_KEYS) {
+    const qSmpl = sanitizeQuat(rawByR15[k]);
+    const bChild = SMPL_TO_R15_REST_OFFSETS[k] || ID_QUAT;
+    const pKey = parentMap[k];
+    const bParent = (pKey && SMPL_TO_R15_REST_OFFSETS[pKey]) || ID_QUAT;
+
+    let qR15 = bParent.clone().invert().multiply(qSmpl).multiply(bChild);
+    qR15 = sanitizeQuat(qR15);
+
+    if (applyLimits && limits[k]) {
+      const lim = limits[k];
+      qR15 = clampSwingTwist(qR15, lim.axis, lim.maxSwingRad, lim.minTwistRad, lim.maxTwistRad);
+    }
+    quats[k] = sanitizeQuat(qR15);
+  }
+
+  const rawRoot = smplInput?.rootPos || smplInput?.transl || [0, 0, 0];
+  const rootPos = [
+    safeNum(rawRoot[0], 0),
+    safeNum(rawRoot[1], 0),
+    safeNum(rawRoot[2], 0),
+  ];
+
+  return { quats, rootPos, source: 'smpl' };
+}
+
+export function solveSingleActorFromSmpl(actorState, smplInput, opts = {}) {
+  if (!actorState.quats) actorState.quats = {};
+  if (!actorState.pose) actorState.pose = { rootPos: [0, 0, 0] };
+  for (const k of JOINT_KEYS) {
+    if (!actorState.quats[k]) actorState.quats[k] = new THREE.Quaternion();
+    if (!actorState.pose[k]) actorState.pose[k] = [0, 0, 0];
+  }
+  if (!actorState.pose.rootPos) actorState.pose.rootPos = [0, 0, 0];
+
+  const snapInstant = Boolean(opts.snapInstant);
+  const isCut = Boolean(opts.isCut);
+  const useOneEuro = Boolean(opts.useOneEuro);
+  const alpha = snapInstant
+    ? 1.0
+    : opts.alpha !== undefined
+      ? clamp(opts.alpha, 0.05, 1.0)
+      : 1.0;
+
+  const retargeted = retargetSmplToR15(smplInput, opts);
+  const Q = actorState.quats;
+  const quatsCopy = {};
+
+  if (useOneEuro) {
+    if (!actorState.oneEuroQuats || isCut) {
+      actorState.oneEuroQuats = {};
+      for (const k of JOINT_KEYS) {
+        actorState.oneEuroQuats[k] = new QuaternionOneEuroFilter(
+          opts.minCutoff ?? 1.2,
+          opts.beta ?? 0.8,
+          opts.dCutoff ?? 1.0
+        );
+      }
+    }
+  }
+
+  for (const k of JOINT_KEYS) {
+    let qNext = retargeted.quats[k];
+    if (useOneEuro && !snapInstant) {
+      qNext = actorState.oneEuroQuats[k].filter(qNext, opts.t ?? null, opts.dt ?? null);
+      Q[k].copy(qNext);
+    } else {
+      adaptiveSlerp(Q[k], qNext, alpha, snapInstant || isCut);
+    }
+    Q[k] = sanitizeQuat(Q[k]);
+    actorState.pose[k] = quatToEulerArr(Q[k]);
+    if (actorState.rig?.[k]) {
+      actorState.rig[k].quaternion.copy(Q[k]);
+    }
+    quatsCopy[k] = Q[k].clone();
+  }
+
+  const footLock = opts.footLock || null;
+  const d = footLock && Array.isArray(footLock.rootDelta) ? footLock.rootDelta : [0, 0, 0];
+  lerpVec3(actorState.pose.rootPos, [
+    retargeted.rootPos[0] + safeNum(d[0]),
+    retargeted.rootPos[1] + safeNum(d[1]),
+    retargeted.rootPos[2] + safeNum(d[2]),
+  ], snapInstant || isCut ? 1.0 : alpha);
+
+  const { clavLocL, clavLocR } = computeScapulaFollow(actorState.rig);
+  actorState.clavLocL = clavLocL;
+  actorState.clavLocR = clavLocR;
+
+  if (actorState.rig?.root) {
+    const baseRootY = safeNum(actorState.baseRootY, rigConfig.boneLengths.baseRootY);
+    actorState.rig.root.position.set(
+      actorState.pose.rootPos[0],
+      baseRootY + actorState.pose.rootPos[1],
+      actorState.pose.rootPos[2]
+    );
+    actorState.rig.root.visible = true;
+  }
+  actorState.active = true;
+  actorState.poseSource = 'smpl';
+
+  return {
+    conf: safeNum(smplInput?.conf, 0.98),
+    source: 'smpl',
+    quatsCopy,
+    clavLocL,
+    clavLocR,
+  };
+}
+
 export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
+  const smplPayload = opts.smplPose || (opts.source === 'smpl' ? opts.smpl : null);
+  if (smplPayload) {
+    return solveSingleActorFromSmpl(actorState, smplPayload, opts);
+  }
+  actorState.poseSource = 'keypoints3d';
+
   if (!actorState.quats) actorState.quats = {};
   if (!actorState.pose) actorState.pose = { rootPos: [0, 0, 0] };
   for (const k of JOINT_KEYS) {

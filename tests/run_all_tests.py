@@ -36,9 +36,19 @@ def main() -> int:
             "AC1, AC2, AC5",
         ),
         (
+            "Phase 1: Mocap v2 Schema, Multi-Actor Tracker, SMPL Engine & GPU Lock (unittest)",
+            [py, "-m", "unittest", "-v", str(TESTS_DIR / "test_phase1_mocap_v2.py")],
+            "Phase 1",
+        ),
+        (
             "Backend AI Pipeline (unittest)",
             [py, "-m", "unittest", "-v", str(TESTS_DIR / "test_backend_ai.py")],
             "AC6 Backend",
+        ),
+        (
+            "Motion Filters, Foot-Lock IK & SMPL-R15 Retargeting (unittest)",
+            [py, "-m", "unittest", "-v", str(TESTS_DIR / "test_motion_filters.py")],
+            "Phase 2 & 3",
         ),
         (
             "Blender 5.3 Compatibility & .blend Integrity (unittest)",

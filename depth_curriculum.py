@@ -16,6 +16,10 @@ STAGE_FLEX = "FLEX"
 GAIN_LO, GAIN_HI = 0.35, 1.85
 SCALE_LO, SCALE_HI = 0.55, 1.45
 
+# Phase 1: Per-joint depth-map Z sign fusion is opt-in experimental (default False).
+# Depth maps are only used as auxiliary inter-actor depth separation (actor_z_sep) by default.
+EXPERIMENTAL_DEPTH_FUSION_DEFAULT = False
+
 
 def empty_curriculum() -> dict:
     return {
@@ -67,25 +71,35 @@ def clip_difficulty(profile_tags: dict | None) -> int:
     return score
 
 
-def depth_cfg_for_scan(mem: dict) -> dict:
+def depth_cfg_for_scan(mem: dict, experimental_depth_fusion: bool = EXPERIMENTAL_DEPTH_FUSION_DEFAULT) -> dict:
     """Tham số áp cho clip SẮP quét. Không dùng số vừa đo trên chính clip đó."""
     cur = ensure_curriculum(mem)
     stage = cur.get("stage") or STAGE_LOCK
     if stage == STAGE_FLEX:
         flex, hold, hi, lo = 0.90, 0.28, 0.08, -0.10
+        spine_b, clav_b, extr_b = 1.00, 1.00, 1.00
     elif stage == STAGE_CALIBRATE:
         flex, hold, hi, lo = 0.46, 0.58, 0.13, -0.15
+        spine_b, clav_b, extr_b = 0.80, 0.78, 0.72
     else:
         flex, hold, hi, lo = 0.18, 0.82, 0.20, -0.22
+        spine_b, clav_b, extr_b = 0.55, 0.50, 0.40
+    dg = float(cur.get("depth_gain", 0.85))
+    az = float(cur.get("arm_z_scale", 1.0))
+    lz = float(cur.get("leg_z_scale", 1.0))
     return {
-        "depth_gain": float(cur.get("depth_gain", 0.85)),
-        "arm_z_scale": float(cur.get("arm_z_scale", 1.0)),
-        "leg_z_scale": float(cur.get("leg_z_scale", 1.0)),
+        "depth_gain": dg if math.isfinite(dg) else 0.85,
+        "arm_z_scale": az if math.isfinite(az) else 1.0,
+        "leg_z_scale": lz if math.isfinite(lz) else 1.0,
         "flex_budget": flex,
+        "spine_flex_budget": spine_b,
+        "clavicle_budget": clav_b,
+        "extremity_budget": extr_b,
         "z_smooth": hold,
         "sign_flip_hi": hi,
         "sign_flip_lo": lo,
         "stage": stage,
+        "experimental_depth_fusion": bool(experimental_depth_fusion),
     }
 
 
@@ -105,8 +119,13 @@ def _std(xs: list) -> float:
 
 
 def _refresh_stage(cur: dict) -> None:
-    gains = [float(g) for g in (cur.get("gain_hist") or [])]
-    replay = cur.get("replay") or []
+    gains = [float(g) for g in (cur.get("gain_hist") or []) if isinstance(g, (int, float)) and math.isfinite(float(g))]
+    replay = [
+        r for r in (cur.get("replay") or [])
+        if isinstance(r, dict)
+        and isinstance(r.get("corr"), (int, float)) and math.isfinite(float(r.get("corr")))
+        and isinstance(r.get("gain"), (int, float)) and math.isfinite(float(r.get("gain")))
+    ]
     accepted = int(cur.get("clips_accepted") or 0)
     if len(gains) >= 3:
         mu = max(1e-4, _mean(gains))
@@ -117,7 +136,9 @@ def _refresh_stage(cur: dict) -> None:
         stability = 0.15 * len(gains)
     agreement = _mean([float(r.get("corr") or 0.0) for r in replay]) if replay else 0.0
     confidence = (0.45 * stability) + (0.35 * agreement) + (0.20 * min(1.0, accepted / 4.0))
-    cur["confidence"] = round(confidence, 4)
+    if not math.isfinite(confidence):
+        confidence = 0.0
+    cur["confidence"] = round(_clip(confidence, 0.0, 1.0), 4)
     if accepted >= 4 and confidence >= 0.72 and cv < 0.12:
         cur["stage"] = STAGE_FLEX
     elif accepted >= 2 and confidence >= 0.45:
@@ -169,10 +190,22 @@ def absorb_depth_clip(mem: dict, stats: dict | None, profile_tags: dict | None =
         cur["clips_rejected"] = int(cur.get("clips_rejected") or 0) + 1
         return pack("rejected", "Không đo được depth map trên clip này.")
 
+    # Reject any non-finite (NaN / Inf) numeric stats before mutating curriculum memory
+    for k_chk in ("depth_corr", "sign_stability", "depth_mae", "est_depth_gain", "bone_cv", "est_arm_z_scale", "est_leg_z_scale"):
+        v_chk = stats.get(k_chk)
+        if v_chk is not None:
+            try:
+                if not math.isfinite(float(v_chk)):
+                    cur["clips_rejected"] = int(cur.get("clips_rejected") or 0) + 1
+                    return pack("rejected", f"Thống kê chiều sâu không hợp lệ ({k_chk}={v_chk}).")
+            except (TypeError, ValueError):
+                cur["clips_rejected"] = int(cur.get("clips_rejected") or 0) + 1
+                return pack("rejected", f"Thống kê chiều sâu không hợp lệ ({k_chk}).")
+
     samples = int(stats.get("samples") or 0)
     corr = float(stats.get("depth_corr") or 0.0)
     sign_stab = float(stats.get("sign_stability") or 0.0)
-    mae = float(stats.get("depth_mae") or 9.0)
+    mae = float(stats.get("depth_mae") if stats.get("depth_mae") is not None else 9.0)
     est_gain = stats.get("est_depth_gain")
     bone_cv = stats.get("bone_cv")
     motion = tags.get("motion") or "NORMAL_DANCE"

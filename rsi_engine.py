@@ -7,6 +7,14 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from motion_filters import (
+    alpha_1e as _alpha_1e,
+    apply_bidirectional_one_euro as _apply_bidirectional_one_euro,
+    apply_two_bone_foot_lock as apply_foot_lock,
+    one_euro_1d as _one_euro_1d,
+    _smooth_feet,
+)
+
 # MediaPipe-33 indices corresponding to our COCO-17 R15 skeleton
 BODY_IDXS = [0, 2, 5, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]
 FOOT_IDXS = [29, 30, 31, 32]
@@ -265,13 +273,14 @@ def score_motion_errors(frames: list, aspect: float = 16.0 / 9.0, cfg: dict = No
 
 def apply_profile_config(frames: list, cfg: dict) -> list:
     arm_bias = float(cfg.get("arm_z_bias", 0.0))
-    if abs(arm_bias) < 1e-4:
+    if not math.isfinite(arm_bias) or abs(arm_bias) < 1e-4:
         return frames
     out = copy.deepcopy(frames)
     for fr in out:
         for wlm in (fr.get("worldLandmarks") or []):
-            for idx in (13, 14, 15, 16):
-                wlm[idx]["z"] = round(float(wlm[idx]["z"]) - arm_bias, 4)
+            for idx in (13, 14, 15, 16, 17, 18, 19, 20, 21, 22):
+                if idx < len(wlm):
+                    wlm[idx]["z"] = round(float(wlm[idx]["z"]) - arm_bias, 4)
     return out
 
 
@@ -298,81 +307,8 @@ def _gate_truncated_landmarks(frames: list) -> list:
     return out
 
 
-def _alpha_1e(dt: float, cutoff: float) -> float:
-    tau = 1.0 / (2.0 * math.pi * max(0.05, cutoff))
-    return 1.0 / (1.0 + tau / max(0.016, dt))
-
-
-def _one_euro_1d(vals: list, times: list, vis_list: list, min_cutoff: float, beta: float) -> list:
-    n = len(vals)
-    if n < 2:
-        return list(vals)
-    out = [vals[0]]
-    x_hat = vals[0]
-    dx_hat = 0.0
-    for i in range(1, n):
-        dt = max(0.016, abs(times[i] - times[i - 1]))
-        dx = (vals[i] - x_hat) / dt
-        a_d = _alpha_1e(dt, 1.0)
-        dx_hat = a_d * dx + (1.0 - a_d) * dx_hat
-        fc_min = min_cutoff * (0.55 if vis_list[i] < 0.50 else 1.0)
-        cutoff = fc_min + beta * abs(dx_hat)
-        a_x = _alpha_1e(dt, cutoff)
-        x_hat = a_x * vals[i] + (1.0 - a_x) * x_hat
-        out.append(x_hat)
-    return out
-
-
-def _apply_bidirectional_one_euro(frames: list, motion_tag: str = "NORMAL_DANCE") -> list:
-    n = len(frames)
-    if n < 3:
-        return frames
-    if motion_tag == "SLOW_TALK":
-        min_cutoff, beta = 0.85, 0.35
-    elif motion_tag == "FAST_ACTION":
-        min_cutoff, beta = 1.95, 1.30
-    else:
-        min_cutoff, beta = 1.35, 0.75
-
-    out = copy.deepcopy(frames)
-    segments = []
-    start_i = 0
-    for i in range(1, n):
-        if out[i].get("cut"):
-            segments.append((start_i, i))
-            start_i = i
-    segments.append((start_i, n))
-
-    for s0, s1 in segments:
-        if s1 - s0 < 3:
-            continue
-        max_a = max((len(out[k].get("worldLandmarks") or []) for k in range(s0, s1)), default=0)
-        for a_idx in range(max_a):
-            run = []
-            for k in range(s0, s1 + 1):
-                has_a = k < s1 and len(out[k].get("worldLandmarks") or []) > a_idx and len(out[k].get("landmarks") or []) > a_idx
-                if has_a:
-                    run.append(k)
-                else:
-                    if len(run) >= 3:
-                        for j in (*BODY_IDXS, *FOOT_IDXS):
-                            if j >= len(out[run[0]]["worldLandmarks"][a_idx]):
-                                continue
-                            vis_run = [float(out[idx]["landmarks"][a_idx][j].get("visibility", 0.0)) for idx in run]
-                            valid_idxs = [idx for idx, v in zip(run, vis_run) if v >= 0.30]
-                            if len(valid_idxs) < 3:
-                                continue
-                            times_v = [float(out[idx].get("t", idx * 0.05)) for idx in valid_idxs]
-                            vis_v = [float(out[idx]["landmarks"][a_idx][j].get("visibility", 0.0)) for idx in valid_idxs]
-                            for coord in ("x", "y", "z"):
-                                raw_v = [float(out[idx]["worldLandmarks"][a_idx][j][coord]) for idx in valid_idxs]
-                                fwd = _one_euro_1d(raw_v, times_v, vis_v, min_cutoff, beta)
-                                bwd = _one_euro_1d(list(reversed(raw_v)), list(reversed(times_v)), list(reversed(vis_v)), min_cutoff, beta)
-                                bwd_rev = list(reversed(bwd))
-                                for pos, idx in enumerate(valid_idxs):
-                                    out[idx]["worldLandmarks"][a_idx][j][coord] = round(0.5 * (fwd[pos] + bwd_rev[pos]), 4)
-                    run = []
-    return out
+# One-Euro filter functions (_alpha_1e, _one_euro_1d, _apply_bidirectional_one_euro)
+# are imported from motion_filters.py.
 
 
 def learn_from_user_fix(mem_path: Path, profile_key: str, delta: dict) -> dict:
@@ -441,13 +377,26 @@ def _interp_landmarks(l_prev, l_next, frac: float):
     out = []
     for p0, p1 in zip(l_prev, l_next):
         v0, v1 = p0.get("visibility", 0.0), p1.get("visibility", 0.0)
+        c0 = p0.get("confidence", v0)
+        c1 = p1.get("confidence", v1)
         out.append({
             "x": round(p0["x"] + (p1["x"] - p0["x"]) * frac, 4),
             "y": round(p0["y"] + (p1["y"] - p0["y"]) * frac, 4),
             "z": round(p0["z"] + (p1["z"] - p0["z"]) * frac, 4),
             "visibility": round(min(v0, v1) * 0.92, 3),
+            "confidence": round(min(c0, c1) * 0.92, 4),
         })
     return out
+
+
+def _actor_id_to_slot(fr: dict) -> dict[int, int]:
+    wlms = fr.get("worldLandmarks") or []
+    l2ds = fr.get("landmarks") or []
+    n_avail = min(len(wlms), len(l2ds))
+    aids = fr.get("actor_ids")
+    if isinstance(aids, list) and len(aids) == len(wlms):
+        return {int(aids[idx]): idx for idx in range(n_avail)}
+    return {idx: idx for idx in range(n_avail)}
 
 
 def evaluate_sequence(frames: list, aspect: float = 16.0 / 9.0, z_scale: float = 0.55) -> dict:
@@ -490,12 +439,15 @@ def evaluate_sequence(frames: list, aspect: float = 16.0 / 9.0, z_scale: float =
         wlms = fr.get("worldLandmarks") or []
         l2ds = fr.get("landmarks") or []
         for wlm, l2d in zip(wlms, l2ds):
-            # Upright torso sanity
+            # Upright torso sanity (gated by 2D uprightness so legitimate handstands are not penalized)
             if l2d[11]["visibility"] >= 0.35 and l2d[12]["visibility"] >= 0.35 and l2d[23]["visibility"] >= 0.35 and l2d[24]["visibility"] >= 0.35:
                 anat_checks += 1
                 sh_y = 0.5 * (wlm[11]["y"] + wlm[12]["y"])
                 hp_y = 0.5 * (wlm[23]["y"] + wlm[24]["y"])
-                if hp_y <= sh_y + 0.02:  # inverted spine!
+                sh_y_2d = 0.5 * (l2d[11]["y"] + l2d[12]["y"])
+                hp_y_2d = 0.5 * (l2d[23]["y"] + l2d[24]["y"])
+                upright_2d = hp_y_2d > sh_y_2d + 0.05
+                if hp_y <= sh_y + 0.02 and upright_2d:  # corrupted 3D spine despite upright 2D!
                     anat_penalties += 1
 
             for a, b in LIMB_EDGES:
@@ -542,13 +494,17 @@ def evaluate_sequence(frames: list, aspect: float = 16.0 / 9.0, z_scale: float =
     for i in range(1, n - 1):
         if frames[i].get("cut") or frames[i + 1].get("cut"):
             continue
-        w0 = frames[i - 1].get("worldLandmarks") or []
-        w1 = frames[i].get("worldLandmarks") or []
-        w2 = frames[i + 1].get("worldLandmarks") or []
-        if not (w0 and w1 and w2):
+        m0 = _actor_id_to_slot(frames[i - 1])
+        m1 = _actor_id_to_slot(frames[i])
+        m2 = _actor_id_to_slot(frames[i + 1])
+        common_aids = sorted(set(m0) & set(m1) & set(m2))
+        if not common_aids:
             continue
-        a0, a1, a2 = w0[0], w1[0], w2[0]
-        l1 = frames[i]["landmarks"][0]
+        aid0 = common_aids[0]
+        a0 = frames[i - 1]["worldLandmarks"][m0[aid0]]
+        a1 = frames[i]["worldLandmarks"][m1[aid0]]
+        a2 = frames[i + 1]["worldLandmarks"][m2[aid0]]
+        l1 = frames[i]["landmarks"][m1[aid0]]
         for j in BODY_IDXS:
             if l1[j].get("visibility", 0.0) < 0.34:
                 continue
@@ -584,17 +540,21 @@ def _apply_despike(frames: list, z_scale: float = 0.55) -> tuple[list, int]:
     for i in range(1, n - 1):
         if out[i].get("cut") or out[i + 1].get("cut"):
             continue
-        w0 = out[i - 1].get("worldLandmarks") or []
-        w1 = out[i].get("worldLandmarks") or []
-        w2 = out[i + 1].get("worldLandmarks") or []
-        if not (w0 and w1 and w2):
+        m0 = _actor_id_to_slot(out[i - 1])
+        m1 = _actor_id_to_slot(out[i])
+        m2 = _actor_id_to_slot(out[i + 1])
+        common_aids = sorted(set(m0) & set(m1) & set(m2))
+        if not common_aids:
             continue
-        n_act = min(len(w0), len(w1), len(w2))
-        for a_idx in range(n_act):
-            a0, a1, a2 = w0[a_idx], w1[a_idx], w2[a_idx]
-            l0, l1, l2 = out[i - 1]["landmarks"][a_idx], out[i]["landmarks"][a_idx], out[i + 1]["landmarks"][a_idx]
-            for j in BODY_IDXS:
-                if l1[j].get("visibility", 0.0) < 0.30:
+        w0 = out[i - 1]["worldLandmarks"]
+        w1 = out[i]["worldLandmarks"]
+        w2 = out[i + 1]["worldLandmarks"]
+        for aid in common_aids:
+            s0, s1, s2 = m0[aid], m1[aid], m2[aid]
+            a0, a1, a2 = w0[s0], w1[s1], w2[s2]
+            l0, l1, l2 = out[i - 1]["landmarks"][s0], out[i]["landmarks"][s1], out[i + 1]["landmarks"][s2]
+            for j in list(BODY_IDXS) + [17, 18, 19, 20, 21, 22]:
+                if j >= len(l1) or l1[j].get("visibility", 0.0) < 0.30:
                     continue
                 mx = 0.5 * (a0[j]["x"] + a2[j]["x"])
                 my = 0.5 * (a0[j]["y"] + a2[j]["y"])
@@ -615,20 +575,21 @@ def _apply_despike(frames: list, z_scale: float = 0.55) -> tuple[list, int]:
 def _apply_2d_guided_alignment(frames: list, aspect: float = 16.0 / 9.0, blend: float = 0.65) -> list:
     """
     Kinematic RSI: Align 3D limb XY vectors toward exact aspect-corrected 2D ground truth (kp2d)
-    along the FK chain (Shoulders -> Elbows -> Wrists, Hips -> Knees -> Ankles) while preserving 3D Z depth!
+    along the FK chain (Shoulders -> Elbows -> Wrists -> Hands, Hips -> Knees -> Ankles -> Feet)
+    while preserving 3D Z depth!
     """
     out = copy.deepcopy(frames)
     chains = [
-        (11, 13, 15),
-        (12, 14, 16),
-        (23, 25, 27),
-        (24, 26, 28),
+        (11, 13, 15, (17, 19, 21)),
+        (12, 14, 16, (18, 20, 22)),
+        (23, 25, 27, (29, 31)),
+        (24, 26, 28, (30, 32)),
     ]
     for fr in out:
         wlms = fr.get("worldLandmarks") or []
         l2ds = fr.get("landmarks") or []
         for wlm, l2d in zip(wlms, l2ds):
-            for p_root, p_mid, p_tip in chains:
+            for p_root, p_mid, p_tip, distal in chains:
                 for a, b in ((p_root, p_mid), (p_mid, p_tip)):
                     if l2d[a].get("visibility", 0.0) < 0.35 or l2d[b].get("visibility", 0.0) < 0.35:
                         continue
@@ -647,11 +608,244 @@ def _apply_2d_guided_alignment(frames: list, aspect: float = 16.0 / 9.0, blend: 
                         shift_y = (wlm[a]["y"] + new_dy) - wlm[b]["y"]
                         wlm[b]["x"] = round(wlm[b]["x"] + shift_x, 4)
                         wlm[b]["y"] = round(wlm[b]["y"] + shift_y, 4)
-                        # Carry downstream tip when shifting elbow/knee
-                        if b == p_mid and l2d[p_tip].get("visibility", 0.0) >= 0.35:
-                            wlm[p_tip]["x"] = round(wlm[p_tip]["x"] + shift_x, 4)
-                            wlm[p_tip]["y"] = round(wlm[p_tip]["y"] + shift_y, 4)
+                        # Carry downstream tip + distal hand/foot joints along the FK chain
+                        if b == p_mid:
+                            if l2d[p_tip].get("visibility", 0.0) >= 0.35:
+                                wlm[p_tip]["x"] = round(wlm[p_tip]["x"] + shift_x, 4)
+                                wlm[p_tip]["y"] = round(wlm[p_tip]["y"] + shift_y, 4)
+                            for d_idx in distal:
+                                if d_idx < len(wlm) and l2d[d_idx].get("visibility", 0.0) >= 0.25:
+                                    wlm[d_idx]["x"] = round(wlm[d_idx]["x"] + shift_x, 4)
+                                    wlm[d_idx]["y"] = round(wlm[d_idx]["y"] + shift_y, 4)
+                        elif b == p_tip:
+                            for d_idx in distal:
+                                if d_idx < len(wlm) and l2d[d_idx].get("visibility", 0.0) >= 0.25:
+                                    wlm[d_idx]["x"] = round(wlm[d_idx]["x"] + shift_x, 4)
+                                    wlm[d_idx]["y"] = round(wlm[d_idx]["y"] + shift_y, 4)
     return out
+
+
+def _safe_f(val, default: float = 0.0) -> float:
+    try:
+        v = float(val)
+        return v if math.isfinite(v) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _v_sub(a: tuple[float, float, float], b: tuple[float, float, float]) -> tuple[float, float, float]:
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _v_add(a: tuple[float, float, float], b: tuple[float, float, float]) -> tuple[float, float, float]:
+    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+
+
+def _v_scale(a: tuple[float, float, float], s: float) -> tuple[float, float, float]:
+    return (a[0] * s, a[1] * s, a[2] * s)
+
+
+def _v_dot(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _v_cross(a: tuple[float, float, float], b: tuple[float, float, float]) -> tuple[float, float, float]:
+    return (
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    )
+
+
+def _v_norm_unit(v: tuple[float, float, float], fallback: tuple[float, float, float]) -> list[float]:
+    if not all(math.isfinite(c) for c in v):
+        v = fallback
+    n = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+    if not math.isfinite(n) or n < 1e-6:
+        nf = math.sqrt(fallback[0] ** 2 + fallback[1] ** 2 + fallback[2] ** 2) or 1.0
+        return [round(fallback[0] / nf, 5), round(fallback[1] / nf, 5), round(fallback[2] / nf, 5)]
+    return [round(v[0] / n, 5), round(v[1] / n, 5), round(v[2] / n, 5)]
+
+
+def _mp_to_r15_pt(wlm: list, idx: int, z_scale: float) -> tuple[float, float, float]:
+    if not wlm or idx >= len(wlm) or not isinstance(wlm[idx], dict):
+        return (0.0, 0.0, 0.0)
+    p = wlm[idx]
+    return (_safe_f(p.get("x")), -_safe_f(p.get("y")), -_safe_f(p.get("z")) * z_scale)
+
+
+def _pt_vis(wlm: list, l2d: list | None, idx: int) -> float:
+    if l2d and idx < len(l2d) and isinstance(l2d[idx], dict) and "visibility" in l2d[idx]:
+        return max(0.0, min(1.0, _safe_f(l2d[idx].get("visibility"), 0.0)))
+    if wlm and idx < len(wlm) and isinstance(wlm[idx], dict):
+        return max(0.0, min(1.0, _safe_f(wlm[idx].get("visibility", wlm[idx].get("confidence", 0.0)), 0.0)))
+    return 0.0
+
+
+def build_rig_signals_sequence(frames: list, cfg: dict | None = None) -> list:
+    """
+    Compute per-frame, per-actor unit-normalized 3D `rigSignals` in R15 Y-up coordinates
+    matching `rig_solver.js` (spine3, neckHead, clavicles, hands, feet, poles, dofBudgets).
+    Guaranteed finite unit vectors even on NaN / degenerate inputs.
+    """
+    c = cfg or {}
+    z_scale = _safe_f(c.get("z_scale", 0.92), 0.92)
+    if z_scale <= 0.05 or z_scale > 3.0:
+        z_scale = 0.92
+    spine_b = max(0.0, min(1.0, _safe_f(c.get("spine_flex_budget", 1.0), 1.0)))
+    clav_b = max(0.0, min(1.0, _safe_f(c.get("clavicle_budget", 1.0), 1.0)))
+    extr_b = max(0.0, min(1.0, _safe_f(c.get("extremity_budget", 1.0), 1.0)))
+
+    for fr in frames:
+        wlms = fr.get("worldLandmarks") or []
+        l2ds = fr.get("landmarks") or []
+        sigs = []
+        for idx, wlm in enumerate(wlms):
+            l2d = l2ds[idx] if idx < len(l2ds) else None
+            vis = lambda j: _pt_vis(wlm, l2d, j)
+            pt = lambda j: _mp_to_r15_pt(wlm, j, z_scale)
+
+            l_sh, r_sh = pt(11), pt(12)
+            l_hip, r_hip = pt(23), pt(24)
+            sh_mid = _v_scale(_v_add(l_sh, r_sh), 0.5)
+            hip_mid = _v_scale(_v_add(l_hip, r_hip), 0.5)
+
+            has_sh = vis(11) >= 0.30 and vis(12) >= 0.30
+            has_hip = vis(23) >= 0.30 and vis(24) >= 0.30
+            spine_conf = round(
+                min(vis(11), vis(12), vis(23), vis(24)) if (has_sh and has_hip) else (min(vis(11), vis(12)) * 0.5 if has_sh else 0.0),
+                3,
+            )
+
+            raw_spine = _v_sub(sh_mid, hip_mid) if (has_sh and has_hip) else (0.0, 1.0, 0.0)
+            pelvis_up = _v_norm_unit(raw_spine, (0.0, 1.0, 0.0))
+            pelvis_left = _v_norm_unit(_v_sub(l_hip, r_hip) if has_hip else (1.0, 0.0, 0.0), (1.0, 0.0, 0.0))
+            chest_left = _v_norm_unit(_v_sub(l_sh, r_sh) if has_sh else tuple(pelvis_left), tuple(pelvis_left))
+            mid_up = _v_norm_unit(
+                (0.5 * pelvis_up[0] + 0.5 * pelvis_up[0], 0.5 * pelvis_up[1] + 0.5 * pelvis_up[1], 0.5 * pelvis_up[2] + 0.5 * pelvis_up[2]),
+                (0.0, 1.0, 0.0),
+            )
+            chest_up = list(pelvis_up)
+
+            # Neck & Head
+            nose = pt(0)
+            has_ears = vis(7) >= 0.30 and vis(8) >= 0.30
+            has_eyes = vis(2) >= 0.30 and vis(5) >= 0.30
+            head_conf = 0.0
+            if vis(0) >= 0.30 and (has_ears or has_eyes):
+                p_l = pt(7) if has_ears else pt(2)
+                p_r = pt(8) if has_ears else pt(5)
+                head_mid = _v_scale(_v_add(p_l, p_r), 0.5)
+                head_left = _v_norm_unit(_v_sub(p_l, p_r), tuple(chest_left))
+                head_fwd = _v_norm_unit(_v_sub(nose, head_mid), (0.0, 0.0, 1.0))
+                neck_up = _v_norm_unit(_v_sub(head_mid, sh_mid) if has_sh else tuple(chest_up), tuple(chest_up))
+                head_conf = round(min(vis(0), vis(7) if has_ears else vis(2), vis(8) if has_ears else vis(5)), 3)
+            else:
+                head_left = list(chest_left)
+                head_fwd = _v_norm_unit(_v_cross(tuple(chest_left), tuple(chest_up)), (0.0, 0.0, 1.0))
+                neck_up = list(chest_up)
+
+            # Clavicles
+            clavicles = {}
+            for side, sh_i, el_i in (("L", 11, 13), ("R", 12, 14)):
+                c_conf = round(min(vis(sh_i), vis(el_i)), 3) if (vis(sh_i) >= 0.30 and vis(el_i) >= 0.30) else 0.0
+                v_arm = _v_norm_unit(_v_sub(pt(el_i), pt(sh_i)), (0.0, -1.0, 0.0))
+                elev = max(-0.10, min(0.36, ((v_arm[1] + 0.20) / 1.20) * 0.36))
+                protract = max(-0.22, min(0.22, v_arm[2] * 0.22))
+                clavicles[side] = {
+                    "elevRad": round(elev, 4),
+                    "protractRad": round(protract, 4),
+                    "conf": c_conf,
+                }
+
+            # Hands
+            hands = {}
+            for side, sign, wr_i, pnk_i, idx_i in (("L", 1.0, 15, 17, 19), ("R", -1.0, 16, 18, 20)):
+                rest_palm = (-sign, 0.0, 0.0)
+                if vis(wr_i) >= 0.30 and vis(pnk_i) >= 0.30 and vis(idx_i) >= 0.30:
+                    wr, pnk, idp = pt(wr_i), pt(pnk_i), pt(idx_i)
+                    k_mid = _v_scale(_v_add(idp, pnk), 0.5)
+                    h_dir = _v_norm_unit(_v_sub(k_mid, wr), (0.0, -1.0, 0.0))
+                    v_idx, v_pnk = _v_sub(idp, wr), _v_sub(pnk, wr)
+                    palm_raw = _v_cross(v_pnk, v_idx) if sign > 0 else _v_cross(v_idx, v_pnk)
+                    palm_n = _v_norm_unit(palm_raw, rest_palm)
+                    h_conf = round(min(vis(wr_i), vis(pnk_i), vis(idx_i)), 3)
+                else:
+                    h_dir = [0.0, -1.0, 0.0]
+                    palm_n = list(rest_palm)
+                    h_conf = 0.0
+                hands[side] = {"dir": h_dir, "palmNormal": palm_n, "conf": h_conf}
+
+            # Feet
+            feet = {}
+            for side, kn_i, an_i, hl_i, to_i in (("L", 25, 27, 29, 31), ("R", 26, 28, 30, 32)):
+                if vis(an_i) >= 0.30 and vis(hl_i) >= 0.30 and vis(to_i) >= 0.30:
+                    ank, heel, toe = pt(an_i), pt(hl_i), pt(to_i)
+                    h2t = _v_norm_unit(_v_sub(toe, heel), (0.0, 0.0, 1.0))
+                    if vis(kn_i) >= 0.30:
+                        shin = _v_norm_unit(_v_sub(pt(kn_i), ank), (0.0, 1.0, 0.0))
+                        f_left = _v_cross(tuple(shin), tuple(h2t))
+                        ank_up = _v_norm_unit(_v_cross(tuple(h2t), f_left), (0.0, 1.0, 0.0))
+                    else:
+                        ank_up = [0.0, 1.0, 0.0]
+                    f_conf = round(min(vis(an_i), vis(hl_i), vis(to_i)), 3)
+                else:
+                    h2t = [0.0, 0.0, 1.0]
+                    ank_up = [0.0, 1.0, 0.0]
+                    f_conf = 0.0
+                feet[side] = {"heelToToe": h2t, "ankleUp": ank_up, "conf": f_conf}
+
+            # 2-bone limb pole vectors
+            def _pole(a_i: int, b_i: int, c_i: int, fallback: tuple[float, float, float]) -> list[float]:
+                if vis(a_i) < 0.30 or vis(b_i) < 0.30 or vis(c_i) < 0.30:
+                    return _v_norm_unit(fallback, fallback)
+                pa, pb, pc = pt(a_i), pt(b_i), pt(c_i)
+                ac = _v_sub(pc, pa)
+                ac_len2 = _v_dot(ac, ac)
+                if ac_len2 < 1e-6:
+                    return _v_norm_unit(fallback, fallback)
+                ab = _v_sub(pb, pa)
+                t = max(0.0, min(1.0, _v_dot(ab, ac) / ac_len2))
+                proj = _v_add(pa, _v_scale(ac, t))
+                bend = _v_sub(pb, proj)
+                if _v_dot(bend, bend) < 1e-5:
+                    return _v_norm_unit(fallback, fallback)
+                return _v_norm_unit(bend, fallback)
+
+            poles = {
+                "armL": _pole(11, 13, 15, (0.0, 0.0, -1.0)),
+                "armR": _pole(12, 14, 16, (0.0, 0.0, -1.0)),
+                "legL": _pole(23, 25, 27, (0.0, 0.0, 1.0)),
+                "legR": _pole(24, 26, 28, (0.0, 0.0, 1.0)),
+            }
+
+            sigs.append({
+                "spine3": {
+                    "pelvisUp": pelvis_up,
+                    "midUp": mid_up,
+                    "chestUp": chest_up,
+                    "pelvisLeft": pelvis_left,
+                    "chestLeft": chest_left,
+                    "conf": spine_conf,
+                },
+                "neckHead": {
+                    "neckUp": neck_up,
+                    "headForward": head_fwd,
+                    "headLeft": head_left,
+                    "conf": head_conf,
+                },
+                "clavicles": clavicles,
+                "hands": hands,
+                "feet": feet,
+                "poles": poles,
+                "dofBudgets": {
+                    "spineFlex": round(spine_b, 3),
+                    "clavicle": round(clav_b, 3),
+                    "extremity": round(extr_b, 3),
+                },
+            })
+        fr["rigSignals"] = sigs
+    return frames
 
 
 def get_learned_depth_cfg(mem_path: Path, frames: list, frames_bgr: list) -> dict:
@@ -666,265 +860,7 @@ def get_learned_depth_cfg(mem_path: Path, frames: list, frames_bgr: list) -> dic
     }
 
 
-def _lm_vis(lm, idx: int) -> float:
-    if not lm or idx >= len(lm):
-        return 0.0
-    try:
-        return float(lm[idx].get("visibility", 0.0))
-    except Exception:
-        return 0.0
-
-
-def _r15_xyz(lm, z_scale: float):
-    return (
-        float(lm.get("x", 0.0)),
-        -float(lm.get("y", 0.0)),
-        -float(lm.get("z", 0.0)) * float(z_scale),
-    )
-
-
-def _clamp(v: float, lo: float, hi: float) -> float:
-    return max(lo, min(hi, v))
-
-
-def _knee_bend_rad(wlm, hip_i: int, knee_i: int, ank_i: int):
-    if any(_lm_vis(wlm, i) < 0.34 for i in (hip_i, knee_i, ank_i)):
-        return None
-    hip = np.array(_r15_xyz(wlm[hip_i], 1.0))
-    knee = np.array(_r15_xyz(wlm[knee_i], 1.0))
-    ank = np.array(_r15_xyz(wlm[ank_i], 1.0))
-    v1, v2 = hip - knee, ank - knee
-    n1, n2 = float(np.linalg.norm(v1)), float(np.linalg.norm(v2))
-    if n1 < 1e-4 or n2 < 1e-4:
-        return None
-    cos = float(np.clip(np.dot(v1, v2) / (n1 * n2), -1.0, 1.0))
-    return max(0.0, math.pi - math.acos(cos))
-
-
-def _squat_drop(wlm) -> float:
-    bends = [b for b in (_knee_bend_rad(wlm, 23, 25, 27), _knee_bend_rad(wlm, 24, 26, 28)) if b is not None]
-    if not bends:
-        return 0.0
-    avg = float(sum(bends) / len(bends))
-    return -_clamp((1.0 - math.cos(avg * 0.68)) * 0.72, 0.0, 0.58)
-
-
-def _foot_sample(wlm, l2d, side: str, z_scale: float):
-    heel_i, toe_i, ank_i = _FOOT_SIDE[side]
-    cands = []
-    for kind, idx in (("heel", heel_i), ("toe", toe_i), ("ankle", ank_i)):
-        vis = min(_lm_vis(wlm, idx), _lm_vis(l2d, idx) if l2d else 1.0)
-        if vis >= 0.34:
-            cands.append((kind, _r15_xyz(wlm[idx], z_scale)))
-    if not cands:
-        return None
-    track = next((pt for kind, pt in cands if kind == "heel"), None)
-    if track is None:
-        track = next((pt for kind, pt in cands if kind == "ankle"), cands[0][1])
-    return track, min(pt[1] for _, pt in cands)
-
-
-def _approx_stage_root(l2d, wlm):
-    """Same stage root as app.js solveSingleActor, including the squat drop."""
-    if not l2d or _lm_vis(l2d, 23) < 0.36 or _lm_vis(l2d, 24) < 0.36:
-        return None
-    pts = [p for p in l2d if float(p.get("visibility", 0.0)) > 0.34]
-    if not pts:
-        return None
-    max_y = max(float(p["y"]) for p in pts)
-    min_y = min(float(p["y"]) for p in pts)
-    h_ratio = _clamp(max_y - min_y, 0.14, 1.0)
-    anchor_x = 0.5 * (float(l2d[23]["x"]) + float(l2d[24]["x"]))
-    anchor_y = 0.5 * (float(l2d[23]["y"]) + float(l2d[24]["y"]))
-    has_feet = _lm_vis(l2d, 27) >= 0.38 or _lm_vis(l2d, 28) >= 0.38
-    z_depth = _clamp((max_y - 0.85) * 2.8, -1.8, 0.8) if has_feet else _clamp((0.52 - h_ratio) * 3.8, -2.8, 0.9)
-    x_world = (anchor_x - 0.5) * (4.6 + max(0.0, -z_depth) * 0.65)
-    y_world = _clamp((0.60 - anchor_y) * 0.55 + _squat_drop(wlm), -0.58, 0.55)
-    return (x_world, y_world, z_depth)
-
-
-def _blank_foot_lock():
-    return {
-        "groundY": None,
-        "rootDelta": [0.0, 0.0, 0.0],
-        "contactL": False,
-        "contactR": False,
-        "blend": 0.0,
-    }
-
-
-def _smooth_feet(frames, s0: int, s1: int, a_idx: int, motion_tag: str):
-    if motion_tag == "SLOW_TALK":
-        min_cutoff, beta = 0.85, 0.35
-    elif motion_tag == "FAST_ACTION":
-        min_cutoff, beta = 1.95, 1.30
-    else:
-        min_cutoff, beta = 1.35, 0.75
-    idxs = [
-        i for i in range(s0, s1)
-        if len(frames[i].get("worldLandmarks") or []) > a_idx
-        and len(frames[i].get("landmarks") or []) > a_idx
-    ]
-    if len(idxs) < 3:
-        return
-    for j in FOOT_IDXS:
-        if j >= len(frames[idxs[0]]["worldLandmarks"][a_idx]):
-            continue
-        vis_v = [float(frames[i]["landmarks"][a_idx][j].get("visibility", 0.0)) for i in idxs]
-        valid = [i for i, v in zip(idxs, vis_v) if v >= 0.30]
-        if len(valid) < 3:
-            continue
-        times_v = [float(frames[i].get("t", i * 0.05)) for i in valid]
-        vis_ok = [float(frames[i]["landmarks"][a_idx][j].get("visibility", 0.0)) for i in valid]
-        for coord in ("x", "y", "z"):
-            raw_v = [float(frames[i]["worldLandmarks"][a_idx][j][coord]) for i in valid]
-            fwd = _one_euro_1d(raw_v, times_v, vis_ok, min_cutoff, beta)
-            bwd = _one_euro_1d(list(reversed(raw_v)), list(reversed(times_v)), list(reversed(vis_ok)), min_cutoff, beta)
-            bwd_rev = list(reversed(bwd))
-            for pos, i in enumerate(valid):
-                frames[i]["worldLandmarks"][a_idx][j][coord] = round(0.5 * (fwd[pos] + bwd_rev[pos]), 4)
-
-
-def apply_foot_lock(frames: list, z_scale: float = 0.92, motion_tag: str = "NORMAL_DANCE"):
-    """Pin planted feet in stage space and write the inverse hip correction as rootDelta.
-
-    rootDelta is already in the same units as app.js rootPos. The viewer only adds it.
-    Landmark pose is left intact so the leg can still roll over a planted foot.
-    """
-    z_scale = max(0.85, float(z_scale))
-    n = len(frames)
-    stats = {"contact_frames": 0, "mean_abs_delta": 0.0, "actors": 0}
-    if n == 0:
-        return frames, stats
-
-    segments = []
-    start_i = 0
-    for i in range(1, n):
-        if frames[i].get("cut"):
-            segments.append((start_i, i))
-            start_i = i
-    segments.append((start_i, n))
-    max_a = max((len(fr.get("worldLandmarks") or []) for fr in frames), default=0)
-    abs_sum = 0.0
-    abs_n = 0
-
-    enter_h, exit_h = 0.06, 0.12
-    enter_v, exit_v = 0.55, 1.15
-    hold_n = 2
-    release_sec = 0.16
-    lim = (0.40, 0.18, 0.40)
-
-    for a_idx in range(max_a):
-        stats["actors"] += 1
-        for s0, s1 in segments:
-            _smooth_feet(frames, s0, s1, a_idx, motion_tag)
-            heights = []
-            for i in range(s0, s1):
-                wlms = frames[i].get("worldLandmarks") or []
-                l2ds = frames[i].get("landmarks") or []
-                if a_idx >= len(wlms) or a_idx >= len(l2ds):
-                    continue
-                for side in ("L", "R"):
-                    sample = _foot_sample(wlms[a_idx], l2ds[a_idx], side, z_scale)
-                    if sample is not None:
-                        heights.append(sample[1])
-            ground_y = float(np.percentile(heights, 12)) if len(heights) >= 4 else None
-            state = {
-                side: {"on": False, "arm": 0, "exit_arm": 0, "lock": None, "prev": None, "prev_t": None, "spd": 0.0, "release": 0.0, "last": (0.0, 0.0, 0.0)}
-                for side in ("L", "R")
-            }
-            for i in range(s0, s1):
-                fr = frames[i]
-                locks = fr.setdefault("footLock", [])
-                while len(locks) <= a_idx:
-                    locks.append(_blank_foot_lock())
-                wlms = fr.get("worldLandmarks") or []
-                l2ds = fr.get("landmarks") or []
-                present = a_idx < len(wlms) and a_idx < len(l2ds)
-                root = _approx_stage_root(l2ds[a_idx], wlms[a_idx]) if present else None
-                t = float(fr.get("t", i * (1.0 / 12.0)))
-                planted = []
-                releasing = []
-                contacts = {"L": False, "R": False}
-                for side in ("L", "R"):
-                    st = state[side]
-                    sample = _foot_sample(wlms[a_idx], l2ds[a_idx], side, z_scale) if present and root is not None else None
-                    if sample is None or root is None or ground_y is None:
-                        if st["on"]:
-                            st["on"] = False
-                            st["release"] = 1.0
-                        st["arm"] = 0
-                        st["prev"] = None
-                        if st["release"] > 0.02:
-                            releasing.append(tuple(st["last"][k] * st["release"] for k in range(3)))
-                            st["release"] = max(0.0, st["release"] - 0.05)
-                        continue
-                    pt, height = sample
-                    stage = (root[0] + pt[0], root[1] + pt[1], root[2] + pt[2])
-                    speed = 0.0
-                    if st["prev"] is not None and st["prev_t"] is not None:
-                        dt = max(1e-3, abs(t - st["prev_t"]))
-                        speed = math.dist(stage, st["prev"]) / dt
-                    st["spd"] = speed if st["prev"] is None else (0.45 * st["spd"] + 0.55 * speed)
-                    if not st["on"]:
-                        st["exit_arm"] = 0
-                        if height <= ground_y + enter_h and st["spd"] <= enter_v:
-                            st["arm"] += 1
-                        else:
-                            st["arm"] = 0
-                        if st["arm"] >= hold_n:
-                            st["on"] = True
-                            st["lock"] = stage
-                            st["release"] = 0.0
-                    elif height > ground_y + exit_h or st["spd"] > exit_v:
-                        st["exit_arm"] += 1
-                        if st["exit_arm"] >= hold_n:
-                            st["on"] = False
-                            st["arm"] = 0
-                            st["release"] = 1.0
-                    else:
-                        st["exit_arm"] = 0
-                    if st["on"] and st["lock"] is not None:
-                        delta = tuple(st["lock"][k] - stage[k] for k in range(3))
-                        st["last"] = delta
-                        st["release"] = 0.0
-                        planted.append(delta)
-                        contacts[side] = True
-                    elif st["release"] > 0.02:
-                        dt = 0.05 if st["prev_t"] is None else max(1e-3, abs(t - st["prev_t"]))
-                        st["release"] = max(0.0, st["release"] - dt / release_sec)
-                        releasing.append(tuple(st["last"][k] * st["release"] for k in range(3)))
-                    st["prev"] = stage
-                    st["prev_t"] = t
-                chosen = planted if planted else releasing
-                if chosen:
-                    dx = sum(d[0] for d in chosen) / len(chosen)
-                    dy = sum(d[1] for d in chosen) / len(chosen)
-                    dz = sum(d[2] for d in chosen) / len(chosen)
-                else:
-                    dx = dy = dz = 0.0
-                delta = [
-                    round(_clamp(dx, -lim[0], lim[0]), 4),
-                    round(_clamp(dy, -lim[1], lim[1]), 4),
-                    round(_clamp(dz, -lim[2], lim[2]), 4),
-                ]
-                blend = 1.0 if planted else (max((st["release"] for st in state.values()), default=0.0) if releasing else 0.0)
-                locks[a_idx] = {
-                    "groundY": None if ground_y is None else round(ground_y, 4),
-                    "rootDelta": delta,
-                    "contactL": contacts["L"],
-                    "contactR": contacts["R"],
-                    "blend": round(float(blend), 3),
-                }
-                if contacts["L"] or contacts["R"]:
-                    stats["contact_frames"] += 1
-                mag = abs(delta[0]) + abs(delta[1]) + abs(delta[2])
-                if mag > 0:
-                    abs_sum += mag / 3.0
-                    abs_n += 1
-    stats["mean_abs_delta"] = round(abs_sum / abs_n, 4) if abs_n else 0.0
-    stats["contact_frames"] = int(stats["contact_frames"])
-    return frames, stats
+# 2-Bone Foot-Lock IK (apply_foot_lock) and _smooth_feet are imported from motion_filters.py.
 
 
 def run_rsi_refinement(
@@ -999,6 +935,9 @@ def run_rsi_refinement(
                 if w_rec:
                     cand2[i]["worldLandmarks"] = w_rec
                     cand2[i]["landmarks"] = l_rec
+                    prev_aids = cand2[i - 1].get("actor_ids") or []
+                    if prev_aids:
+                        cand2[i]["actor_ids"] = list(prev_aids[:len(w_rec)])
                     cand2[i]["rsi_recovered"] = "gpu_blur_boost"
                     recovered_gpu += 1
                     got_gpu = True
@@ -1008,6 +947,9 @@ def run_rsi_refinement(
             n_act = min(len(w_prev), len(w_next))
             cand2[i]["worldLandmarks"] = [_interp_landmarks(w_prev[a], w_next[a], 0.5) for a in range(n_act)]
             cand2[i]["landmarks"] = [_interp_landmarks(cand2[i - 1]["landmarks"][a], cand2[i + 1]["landmarks"][a], 0.5) for a in range(n_act)]
+            prev_aids = cand2[i - 1].get("actor_ids") or []
+            if prev_aids:
+                cand2[i]["actor_ids"] = list(prev_aids[:n_act])
             cand2[i]["rsi_recovered"] = "temporal_bridge"
             recovered_interp += 1
 
@@ -1101,6 +1043,7 @@ def run_rsi_refinement(
     won_z = float(active_cfg.get("z_scale", won_z)) if ab_status == "Dùng kinh nghiệm" else won_z
     rec_smooth = float(active_cfg.get("smooth_alpha", rec_smooth)) if ab_status == "Dùng kinh nghiệm" else rec_smooth
     current, foot_lock_stats = apply_foot_lock(current, z_scale=won_z, motion_tag=motion_tag)
+    current = build_rig_signals_sequence(current, cfg={"z_scale": won_z})
 
     mem["total_runs"] = int(mem.get("total_runs", 0)) + 1
     mem["total_scans"] = int(mem.get("total_scans", 0)) + 1

@@ -183,11 +183,17 @@
                 <summary>Cấu hình quét GPU</summary>
                 <div class="sub-content">
                   <div class="prop-row">
-                    <span class="prop-label">Lõi AI</span>
+                    <label class="prop-label" for="selEngine">Lõi AI</label>
                     <select id="selEngine" style="flex:1;max-width:190px;">
-                      <option value="rtmw3d" selected>RTMW3D-X (GPU RTX)</option>
+                      <option value="rtmw3d" selected>Local RTMW3D (DirectML / CPU)</option>
+                      <option value="cinema_smpl">Cinema SMPL (GVHMR / WHAM / Import)</option>
                       <option value="mediapipe">MediaPipe Live</option>
                     </select>
+                  </div>
+                  <div class="prop-row" style="flex-wrap:wrap;gap:4px;">
+                    <button id="btnImportSmpl" type="button">Nhập SMPL (.npz/.json)</button>
+                    <input type="file" id="smplFileInput" accept=".npz,.json" hidden />
+                    <span id="smplStatusHint" class="field-hint" style="flex:1 1 100%;"></span>
                   </div>
                   <div class="prop-row">
                     <label class="prop-label" for="selVideoStyle">Kiểu video</label>
@@ -237,8 +243,9 @@
                 <summary>Tùy chọn xử lý</summary>
                 <div class="sub-content">
                   <div class="grid-2">
-                    <label class="toggle" title="Học chiều sâu từ từng clip ngắn"><input type="checkbox" id="chkDepth" checked /> Học chiều sâu</label>
+                    <label class="toggle" title="Tùy chọn bản đồ chiều sâu phụ trợ ước lượng khoảng cách tương đối giữa các diễn viên (actor_z_sep); mặc định tắt dấu Z từng khớp"><input type="checkbox" id="chkDepth" /> Tách chiều sâu Z</label>
                     <label class="toggle" title="Tự nhớ cách sửa lỗi sau mỗi lần quét"><input type="checkbox" id="chkRsi" checked /> Tự nhớ sửa</label>
+                    <label class="toggle" title="Ghim bàn chân bằng 2-Bone Leg IK"><input type="checkbox" id="chkFootLockIk" checked /> Foot-Lock IK</label>
                     <label class="toggle"><input type="checkbox" id="chkAutoCam" checked /> Bắt camera</label>
                     <label class="toggle"><input type="checkbox" id="chkAutoMood" checked /> Ánh sáng phim</label>
                     <label class="toggle"><input type="checkbox" id="chkSnappy" /> Nhịp chibi</label>
@@ -248,6 +255,11 @@
                     <span class="prop-label">Độ mượt</span>
                     <input type="range" id="smoothRange" min="0" max="0.75" step="0.05" value="0.20" style="flex:1;" aria-label="Độ mượt" />
                     <span id="smoothVal" class="mono" style="width:32px;text-align:right;">0.20</span>
+                  </div>
+                  <div class="prop-row">
+                    <label class="prop-label" for="oneEuroRange">One-Euro</label>
+                    <input type="range" id="oneEuroRange" min="0" max="1" step="0.05" value="0.50" style="flex:1;" aria-label="Độ nhạy One-Euro Filter" />
+                    <span id="oneEuroVal" class="mono" style="width:32px;text-align:right;">0.50</span>
                   </div>
                 </div>
               </details>
@@ -356,15 +368,23 @@
                     <select id="kfJointSel" style="flex:1;max-width:200px;" disabled>
                       <option value="leftUpperArm">Vai trái (leftUpperArm)</option>
                       <option value="leftLowerArm">Khuỷu trái (leftLowerArm)</option>
+                      <option value="leftHand">Bàn tay trái (leftHand)</option>
+                      <option value="leftClavicle">Xương đòn trái (leftClavicle)</option>
                       <option value="rightUpperArm">Vai phải (rightUpperArm)</option>
                       <option value="rightLowerArm">Khuỷu phải (rightLowerArm)</option>
+                      <option value="rightHand">Bàn tay phải (rightHand)</option>
+                      <option value="rightClavicle">Xương đòn phải (rightClavicle)</option>
                       <option value="upperTorso">Thân trên (upperTorso)</option>
+                      <option value="midTorso">Thân giữa (midTorso)</option>
                       <option value="lowerTorso">Hông xoay (lowerTorso)</option>
+                      <option value="neck">Cổ (neck)</option>
                       <option value="head">Đầu (head)</option>
                       <option value="leftUpperLeg">Đùi trái (leftUpperLeg)</option>
                       <option value="leftLowerLeg">Gối trái (leftLowerLeg)</option>
+                      <option value="leftFoot">Bàn chân trái (leftFoot)</option>
                       <option value="rightUpperLeg">Đùi phải (rightUpperLeg)</option>
                       <option value="rightLowerLeg">Gối phải (rightLowerLeg)</option>
+                      <option value="rightFoot">Bàn chân phải (rightFoot)</option>
                       <option value="rootPos">Vị trí hông (rootPos)</option>
                     </select>
                   </div>
