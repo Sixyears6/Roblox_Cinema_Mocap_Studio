@@ -766,7 +766,7 @@ function createR15Actor(slotIndex) {
 
   const leftUpperArm = new THREE.Group();
 
-  leftUpperArm.position.set(0.41, 0.46, 0);
+  leftUpperArm.position.set(0.62, 0.58, 0);
 
   const mLUA = makeRobloxLimb(0.40, 0.42, 0.41, COL_SKIN, -0.20, 0.045);
 
@@ -792,7 +792,7 @@ function createR15Actor(slotIndex) {
 
   const rightUpperArm = new THREE.Group();
 
-  rightUpperArm.position.set(-0.41, 0.46, 0);
+  rightUpperArm.position.set(-0.62, 0.58, 0);
 
   const mRUA = makeRobloxLimb(0.40, 0.42, 0.41, COL_SKIN, -0.20, 0.045);
 
@@ -1250,30 +1250,6 @@ function clampHeadGuard(q) {
 
 // ============================================================
 
-function matchArmHeight(q, lm2d, sh, el) {
-  const vis = (i) => lm2d?.[i]?.visibility ?? 0;
-  if (!lm2d || vis(sh) < 0.4 || vis(el) < 0.4) return q;
-  const dx = lm2d[el].x - lm2d[sh].x;
-  const dy = lm2d[el].y - lm2d[sh].y;
-  const len = Math.hypot(dx, dy);
-  if (len < 0.012) return q;
-  // Vai là gốc. Cánh tay đi từ vai tới khuỷu trên hình, không lấy điểm vai làm đầu cánh tay.
-  const dir = new THREE.Vector3(-dx / len, -dy / len, 0.16);
-  return boneQuatDown(dir.normalize(), new THREE.Vector3(0, 0, 1));
-}
-
-function unswapLimb(shoulder, elbow, wrist) {
-  const body = new THREE.Vector3(0, 0.15, 0);
-  let a = shoulder, b = elbow, c = wrist;
-  if (b.distanceTo(body) + 0.04 < a.distanceTo(body)) {
-    const tmp = a; a = b; b = tmp;
-  }
-  if (c && b.distanceTo(a) > c.distanceTo(a) && c.distanceTo(b) < b.distanceTo(a) * 0.65) {
-    const tmp = b; b = c; c = tmp;
-  }
-  return [a, b, c];
-}
-
 function calmTorsoIfVideoUpright(q, lm2d) {
   const vis = (i) => lm2d?.[i]?.visibility ?? 0;
   if (!lm2d || vis(11) < 0.4 || vis(12) < 0.4 || vis(23) < 0.4 || vis(24) < 0.4) return q;
@@ -1287,74 +1263,89 @@ function calmTorsoIfVideoUpright(q, lm2d) {
   return new THREE.Quaternion().setFromEuler(e);
 }
 
-function boneQuatDown(dir, frontHint) {
-  const bone = dir.clone().normalize();
-  const front = (frontHint || new THREE.Vector3(0, 0, 1)).clone();
-  front.addScaledVector(bone, -front.dot(bone));
-  if (front.lengthSq() < 1e-8) front.set(0, 0, 1);
-  front.normalize();
-  const yAxis = bone.clone().negate();
-  const xAxis = new THREE.Vector3().crossVectors(yAxis, front);
-  if (xAxis.lengthSq() < 1e-8) xAxis.set(1, 0, 0);
-  xAxis.normalize();
-  const zAxis = new THREE.Vector3().crossVectors(xAxis, yAxis).normalize();
-  return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis));
-}
 
-function rebuildMidJoint(pA, pB, pC, isKnee) {
-  const upper = pA.distanceTo(pB);
-  const lower = pB.distanceTo(pC);
-  const span = pA.distanceTo(pC);
-  const ratio = upper / Math.max(lower, 1e-4);
-  const stretched = ratio < 0.42 || ratio > 2.35 || upper < 1e-3 || lower < 1e-3 || span < 1e-3;
-  if (!stretched) return pB.clone();
-  const mid = pA.clone().lerp(pC, 0.52);
-  const along = new THREE.Vector3().subVectors(pC, pA);
-  const alongN = along.lengthSq() > 1e-8 ? along.normalize() : new THREE.Vector3(0, -1, 0);
-  const pole = isKnee ? new THREE.Vector3(0, 0, -1) : new THREE.Vector3(0, -0.65, 0.75);
-  const bend = pole.clone().addScaledVector(alongN, -pole.dot(alongN));
-  if (bend.lengthSq() < 1e-8) bend.set(0, 0, isKnee ? -1 : 1);
-  bend.normalize().multiplyScalar(Math.max(span, 0.2) * (isKnee ? 0.22 : 0.16));
-  return mid.add(bend);
-}
 
 function solveFlexChain(pA, pB, pC, parentWorldQuat, isKnee = false, hasLower = true) {
+
   const invParent = parentWorldQuat.clone().invert();
-  const elbow = hasLower ? rebuildMidJoint(pA, pB, pC, isKnee) : pB;
-  const vU_world = new THREE.Vector3().subVectors(elbow, pA);
+
+  const vU_world = new THREE.Vector3().subVectors(pB, pA);
+
   if (vU_world.lengthSq() < 1e-6) return { qUpper: ID_QUAT.clone(), qLower: ID_QUAT.clone(), bendRad: 0 };
 
+
+
   const vU_local = vU_world.clone().normalize().applyQuaternion(invParent).normalize();
+
+  // Prevent 180° antipodal singularity when raising arm straight overhead (+Y = -DOWN_VEC)
+
   if (DOWN_VEC.dot(vU_local) < -0.96) {
+
     vU_local.y = 0.96;
+
     if (Math.hypot(vU_local.x, vU_local.z) < 0.08) vU_local.z = 0.28;
+
     vU_local.normalize();
+
   }
-  const qUpper = boneQuatDown(vU_local, new THREE.Vector3(0, 0, 1));
+
+  const qUpper = new THREE.Quaternion().setFromUnitVectors(DOWN_VEC, vU_local);
+
   if (!hasLower) return { qUpper, qLower: ID_QUAT.clone(), bendRad: 0 };
 
-  const vL_world = new THREE.Vector3().subVectors(pC, elbow);
+
+
+  const vL_world = new THREE.Vector3().subVectors(pC, pB);
+
   if (vL_world.lengthSq() < 1e-6) return { qUpper, qLower: ID_QUAT.clone(), bendRad: 0 };
 
+
+
+  // Transform forearm/shin 3D direction directly into UpperLimb's exact 3D world frame!
+
   const qUpperWorld = parentWorldQuat.clone().multiply(qUpper);
-  const vL_inUpper = vL_world.clone().normalize().applyQuaternion(qUpperWorld.clone().invert()).normalize();
-  if (isKnee && vL_inUpper.z > 0.08) {
-    vL_inUpper.z = 0.08;
+
+  const vL_inUpper = vL_world.clone().normalize().applyQuaternion(qUpperWorld.invert()).normalize();
+
+
+
+  // Anatomical knee guard: shins cannot hyperextend forward (+Z in local thigh frame) past 8°
+
+  if (isKnee && vL_inUpper.z > 0.14) {
+
+    vL_inUpper.z = 0.14;
+
     vL_inUpper.normalize();
+
   }
-  if (!isKnee && vL_inUpper.z < -0.18) {
-    vL_inUpper.z = -0.18;
-    vL_inUpper.normalize();
-  }
-  if (DOWN_VEC.dot(vL_inUpper) < -0.92) {
-    vL_inUpper.y = -0.92;
+
+
+
+  const cosBend = clamp(DOWN_VEC.dot(vL_inUpper), -0.96, 1.0); // cap max fold at ~164° so no 180° singularity
+
+  const bendRad = Math.acos(cosBend);
+
+  if (DOWN_VEC.dot(vL_inUpper) < -0.96) {
+
+    // Prevent 180° fold-back singularity
+
+    vL_inUpper.y = -0.96;
+
     if (Math.hypot(vL_inUpper.x, vL_inUpper.z) < 1e-4) vL_inUpper.z = isKnee ? -0.28 : 0.28;
+
     vL_inUpper.normalize();
+
   }
-  const bendRad = Math.acos(clamp(DOWN_VEC.dot(vL_inUpper), -1, 1));
-  const qLower = boneQuatDown(vL_inUpper, new THREE.Vector3(0, 0, 1));
+
+
+
+  const qLower = new THREE.Quaternion().setFromUnitVectors(DOWN_VEC, vL_inUpper);
+
   return { qUpper, qLower, bendRad };
+
 }
+
+
 
 function solveLimbLocalQuat(fromPt, toPt, parentWorldQuat, restVec = DOWN_VEC) {
 
@@ -1697,9 +1688,7 @@ function solveSingleActor(actor, wlm, lm2d, alpha, snapInstant = false, footLock
 
   if (hasLUA) {
 
-    const [lShUse, lElUse, lWrUse] = unswapLimb(lSh, lEl, lWr);
-    const la = solveFlexChain(lShUse, lElUse, lWrUse, qUpperWorld, false, hasLLA);
-    la.qUpper = matchArmHeight(la.qUpper, lm2d, 11, 13);
+    const la = solveFlexChain(lSh, lEl, lWr, qUpperWorld, false, hasLLA);
 
     adaptiveSlerp(Q.leftUpperArm, la.qUpper, alpha, snapInstant);
 
@@ -1721,9 +1710,7 @@ function solveSingleActor(actor, wlm, lm2d, alpha, snapInstant = false, footLock
 
   if (hasRUA) {
 
-    const [rShUse, rElUse, rWrUse] = unswapLimb(rSh, rEl, rWr);
-    const ra = solveFlexChain(rShUse, rElUse, rWrUse, qUpperWorld, false, hasRLA);
-    ra.qUpper = matchArmHeight(ra.qUpper, lm2d, 12, 14);
+    const ra = solveFlexChain(rSh, rEl, rWr, qUpperWorld, false, hasRLA);
 
     adaptiveSlerp(Q.rightUpperArm, ra.qUpper, alpha, snapInstant);
 
@@ -1920,6 +1907,8 @@ function applyScapulaFollow(rig) {
 
   if (!rig?.leftUpperArm || !rig?.rightUpperArm) return;
 
+  const torsoArch = clamp(-(rig.upperTorso?.rotation?.x || 0), -0.4, 0.4);
+
   const sides = [
 
     { key: 'leftUpperArm', sign: 1 },
@@ -1932,30 +1921,17 @@ function applyScapulaFollow(rig) {
 
     const d = DOWN_VEC.clone().applyQuaternion(rig[key].quaternion);
 
-    const raise = clamp(d.y, 0, 1);
+    const lift = Math.max(0, d.y + 0.15) * 0.12;
 
-    const reachOut = clamp(sign * d.x, 0, 1);
+    const cross = Math.max(0, -sign * d.x);
 
-    const reachFwd = clamp(d.z, -0.35, 1);
+    const fwd = clamp(d.z * 0.11 + cross * 0.09 - torsoArch * 0.06, -0.08, 0.15);
 
-    // Ổ vai nghỉ sát thân. Tách thêm tối đa 4 cm.
-    let ox = sign * (reachOut * 0.04 + raise * 0.01);
+    const inward = clamp(cross * 0.09 + lift * 0.35, 0, 0.11);
 
-    let oy = raise * 0.04;
+    const yOff = clamp(lift + Math.max(0, torsoArch) * 0.04, -0.04, 0.15);
 
-    let oz = reachFwd * 0.04;
-
-    const dist = Math.hypot(ox, oy, oz);
-
-    if (dist > 0.04) {
-
-      const s = 0.04 / dist;
-
-      ox *= s; oy *= s; oz *= s;
-
-    }
-
-    rig[key].position.set(sign * 0.41 + ox, 0.46 + oy, oz);
+    rig[key].position.set(sign * (0.62 - inward), 0.58 + yOff, fwd);
 
   }
 
@@ -3025,12 +3001,6 @@ function renderInterpolatedRtmFrame(tSec) {
         tmpQ.copy(a0.quats[k]);
 
       } else continue;
-
-      const meta = (f0.solvedMeta || []).find((m) => m.slot === s);
-
-      if (meta?.lm2d && k === 'leftUpperArm') tmpQ.copy(matchArmHeight(tmpQ, meta.lm2d, 11, 13));
-
-      if (meta?.lm2d && k === 'rightUpperArm') tmpQ.copy(matchArmHeight(tmpQ, meta.lm2d, 12, 14));
 
       rig[k].quaternion.copy(tmpQ);
 
