@@ -17,6 +17,11 @@ import {
   generateRobloxLuaScriptFromPayload,
 } from './rig_solver.js';
 
+let _kalidoSolver = null;
+import('./kalidokit_r15.js')
+  .then((m) => { _kalidoSolver = m.solveSingleActorKalidokit || null; })
+  .catch((err) => { console.warn('[Kalidokit] bỏ qua:', err); });
+
 export { QuaternionOneEuroFilter, OneEuroFilter3D, JOINT_KEYS, COMPACT_KEY_MAP, SHORT_TO_JOINT_MAP };
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -516,14 +521,20 @@ export function solveFrameActorsV2(actors, rawFrame, opts = {}) {
     if (det && det.wlm) {
       const actor = attachRigHierarchy19(actors[s], THREE);
       const effFootLock = footLockIk ? (det.footLock || null) : null;
-      const m = solveSingleActorPose(actor, det.wlm, det.lm2d, {
+      const useKalido = Boolean(
+        globalThis.USE_KALIDOKIT ||
+        (typeof document !== 'undefined' && document.getElementById('chkKalidokit')?.checked)
+      );
+      const poseOpts = {
         alpha: useOneEuro ? 1.0 : alpha,
         snapInstant: useOneEuro ? true : snapInstant,
         isCut,
         zScale,
         footLock: effFootLock,
         rigSignals: det.rigSignals || null,
-      });
+      };
+      const m = (_kalidoSolver && useKalido && _kalidoSolver(actor, det.wlm, det.lm2d, poseOpts))
+        || solveSingleActorPose(actor, det.wlm, det.lm2d, poseOpts);
 
       if (useOneEuro) {
         const bank = ensureOneEuroBank(actor, oneEuroParams, isCut);
