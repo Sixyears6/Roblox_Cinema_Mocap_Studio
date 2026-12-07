@@ -1,6 +1,7 @@
 import * as THREE from '../../vendor/three/build/three.module.js';
 import rigConfig from '../../rig_config.json' with { type: 'json' };
 import { QuaternionOneEuroFilter, smoothstep } from './motion_filters.js';
+import { LIMB_CONF_THRESHOLD, resetPoseHoldState, setGroupConfidenceOnly, updateGroupHold } from './pose_hold.js';
 
 export const RIG_CONFIG = rigConfig;
 export const ROBLOX_STUD_SCALE = rigConfig.ROBLOX_STUD_SCALE;
@@ -1182,6 +1183,9 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
   if (!actorState.lastPoles || isCut) {
     actorState.lastPoles = { armL: null, armR: null, legL: null, legR: null };
   }
+  if (isCut) resetPoseHoldState(actorState);
+  setGroupConfidenceOnly(actorState, 'head', vis(0));
+  setGroupConfidenceOnly(actorState, 'torso', Math.min(vis(11), vis(12), vis(23), vis(24)));
 
 
 
@@ -1208,14 +1212,18 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
     const elPos = isLeft ? lEl : rEl;
     const wrPos = isLeft ? lWr : rWr;
 
-    const hasUA = vis(shIdx) >= 0.34 && vis(elIdx) >= 0.34;
-    const hasLA = hasUA && vis(wrIdx) >= 0.34;
+    const armGroup = isLeft ? 'leftArm' : 'rightArm';
+    const armRestQuats = {
+      [clavKey]: ID_QUAT,
+      [uaKey]: isLeft ? restLeftArmQ : restRightArmQ,
+      [laKey]: ID_QUAT,
+      [handKey]: ID_QUAT,
+    };
+    const hasUA = vis(shIdx) >= LIMB_CONF_THRESHOLD && vis(elIdx) >= LIMB_CONF_THRESHOLD;
+    const hasLA = hasUA && vis(wrIdx) >= LIMB_CONF_THRESHOLD;
 
     if (!hasUA) {
-      adaptiveSlerp(Q[clavKey], ID_QUAT, relaxAlpha, snapInstant);
-      adaptiveSlerp(Q[uaKey], isLeft ? restLeftArmQ : restRightArmQ, relaxAlpha, snapInstant);
-      adaptiveSlerp(Q[laKey], ID_QUAT, relaxAlpha, snapInstant);
-      adaptiveSlerp(Q[handKey], ID_QUAT, relaxAlpha, snapInstant);
+      updateGroupHold(actorState, armGroup, 0, Q, armRestQuats, adaptiveSlerp, { relaxAlpha, snapInstant });
       return;
     }
 
@@ -1254,6 +1262,7 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
     adaptiveSlerp(Q[uaKey], armRes.qUpper, alpha, snapInstant);
     adaptiveSlerp(Q[laKey], armRes.qLower, alpha, snapInstant);
     Q[handKey].set(0, 0, 0, 1);
+    updateGroupHold(actorState, armGroup, Math.min(vis(shIdx), vis(elIdx)), Q, armRestQuats, adaptiveSlerp, { relaxAlpha, snapInstant });
   };
 
   solveArmSide('L');
@@ -1279,13 +1288,13 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
     const kneePos = isLeft ? lKnee : rKnee;
     const ankPos = isLeft ? lAnk : rAnk;
 
-    const hasUL = vis(hipIdx) >= 0.36 && vis(kneeIdx) >= 0.36;
-    const hasLL = hasUL && vis(ankIdx) >= 0.36;
+    const legGroup = isLeft ? 'leftLeg' : 'rightLeg';
+    const legRestQuats = { [ulKey]: ID_QUAT, [llKey]: ID_QUAT, [footKey]: ID_QUAT };
+    const hasUL = vis(hipIdx) >= LIMB_CONF_THRESHOLD && vis(kneeIdx) >= LIMB_CONF_THRESHOLD;
+    const hasLL = hasUL && vis(ankIdx) >= LIMB_CONF_THRESHOLD;
 
     if (!hasUL) {
-      adaptiveSlerp(Q[ulKey], ID_QUAT, relaxAlpha, snapInstant);
-      adaptiveSlerp(Q[llKey], ID_QUAT, relaxAlpha, snapInstant);
-      adaptiveSlerp(Q[footKey], ID_QUAT, relaxAlpha, snapInstant);
+      updateGroupHold(actorState, legGroup, 0, Q, legRestQuats, adaptiveSlerp, { relaxAlpha, snapInstant });
       return 0;
     }
 
@@ -1303,6 +1312,7 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
     adaptiveSlerp(Q[llKey], legRes.qLower, alpha, snapInstant);
 
     Q[footKey].set(0, 0, 0, 1);
+    updateGroupHold(actorState, legGroup, Math.min(vis(hipIdx), vis(kneeIdx)), Q, legRestQuats, adaptiveSlerp, { relaxAlpha, snapInstant });
     return legRes.bendRad;
   };
 
