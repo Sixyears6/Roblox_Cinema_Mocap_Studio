@@ -9,8 +9,8 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 SKIP_DIRS = {".git", "vendor", "tests", "node_modules", "__pycache__", "assets", "workspace_data", ".venv", "venv"}
 
 LEGACY_BASELINES = {
-    "frontend/app.js": 3869,
-    "backend/server.py": 1887,
+    "frontend/app.js": 3760,
+    "backend/server.py": 1669,
     "frontend/solvers/rig_solver.js": 1430,
     "backend/motion/rsi_engine.py": 1135,
     "backend/motion/motion_filters.py": 1107,

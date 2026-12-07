@@ -20,6 +20,7 @@ import {
   exportRobloxLua,
   formatSmplHealthStatus,
 } from './solvers/studio_bridge.js';
+import { renderKfTimeline, computeScrubTimeFromClientX } from './timeline_ui.js';
 
 
 let mediaPipeVisionPromise = null;
@@ -3521,134 +3522,24 @@ function refreshScanFpsHint() {
 }
 
 function drawKfTimeline() {
-  const cv = el.kfTimelineCanvas;
-  if (!cv) return;
-  const dpr = window.devicePixelRatio || 1;
-  const w = Math.max(240, cv.clientWidth || 600);
-  const h = Math.max(64, cv.clientHeight || 92);
-  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
-    cv.width = Math.round(w * dpr);
-    cv.height = Math.round(h * dpr);
-  }
-  const ctx = cv.getContext('2d');
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = '#181817';
-  ctx.fillRect(0, 0, w, h);
-  ctx.fillStyle = '#222220';
-  ctx.fillRect(0, 0, w, 22);
-  ctx.strokeStyle = '#333330';
-  ctx.beginPath();
-  ctx.moveTo(0, 22.5);
-  ctx.lineTo(w, 22.5);
-  ctx.stroke();
-
-  const fps = scanFpsNow();
-  if (!capturedFrames.length) {
-    ctx.fillStyle = '#d2d0ca';
-    ctx.font = '12px Inter, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('Thước này là giây. Mỗi vạch nhỏ sau khi quét là 1 mẫu, không phải 1 khung/giây.', w / 2, Math.round(h * 0.48));
-    ctx.fillStyle = '#9a9892';
-    ctx.font = '11px Inter, sans-serif';
-    ctx.fillText(`Mặc định ${fps} mẫu mỗi giây. Anime mượt khi phát 24 khung/giây.`, w / 2, Math.round(h * 0.48) + 18);
-    return;
-  }
-
-  const t0 = Number(capturedFrames[0].t) || 0;
-  const t1 = Number(capturedFrames[capturedFrames.length - 1].t) || t0;
-  const span = Math.max(1 / fps, t1 - t0);
-  const padX = 18;
-  const usableW = Math.max(1, w - padX * 2);
-  const tToX = (t) => padX + ((t - t0) / span) * usableW;
-  const idxToX = (i) => tToX(Number(capturedFrames[i]?.t) || t0);
-  const tick = span > 12 ? 1 : span > 4 ? 0.5 : 0.25;
-  ctx.font = '10px "JetBrains Mono", monospace';
-  ctx.textAlign = 'center';
-  const firstTick = Math.ceil((t0 - 1e-6) / tick) * tick;
-  for (let t = firstTick; t <= t1 + 1e-4; t += tick) {
-    const x = tToX(t);
-    const major = Math.abs(t / 1 - Math.round(t)) < 0.02;
-    ctx.strokeStyle = major ? '#3d3c38' : '#2a2a27';
-    ctx.beginPath();
-    ctx.moveTo(x, major ? 22 : 16);
-    ctx.lineTo(x, major ? h : 22);
-    ctx.stroke();
-    if (major) {
-      ctx.fillStyle = '#d8d6d0';
-      ctx.fillText(`${Math.round(t)}s`, x, 14);
-    }
-  }
-
-  const trackY = Math.round(22 + (h - 22) * 0.55);
-  ctx.fillStyle = '#6d6b66';
-  for (let i = 0; i < capturedFrames.length; i++) {
-    ctx.fillRect(idxToX(i), trackY - 8, 1, 16);
-  }
-
-  const drawDiamond = (x, y, r, fill, stroke) => {
-    ctx.beginPath();
-    ctx.moveTo(x, y - r);
-    ctx.lineTo(x + r, y);
-    ctx.lineTo(x, y + r);
-    ctx.lineTo(x - r, y);
-    ctx.closePath();
-    ctx.fillStyle = fill;
-    ctx.fill();
-    if (stroke) {
-      ctx.strokeStyle = stroke;
-      ctx.lineWidth = 1;
-      ctx.stroke();
-    }
-  };
-
-  for (const fl of lastAuditFlags) {
-    const fi = capturedFrames.findIndex((fr) => Math.abs(fr.t - fl.t) < 0.04);
-    if (fi >= 0) drawDiamond(idxToX(fi), trackY, 4.5, '#e05252', '#181817');
-  }
-  for (const fi of userMarkedKeys) {
-    if (fi >= 0 && fi < capturedFrames.length) drawDiamond(idxToX(fi), trackY, 5.2, '#f5b041', '#181817');
-  }
-
-  const headT = Number.isFinite(timelinePlayheadSec)
-    ? Math.max(t0, Math.min(t1, timelinePlayheadSec))
-    : (Number(capturedFrames[kfCurrentIdx]?.t) || t0);
-  const px = tToX(headT);
-  ctx.strokeStyle = '#4772b3';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(px, 18);
-  ctx.lineTo(px, h);
-  ctx.stroke();
-  ctx.lineWidth = 1;
-  const label = `${headT.toFixed(2)}s`;
-  const bw = Math.max(46, label.length * 7 + 12);
-  ctx.fillStyle = '#4772b3';
-  ctx.beginPath();
-  ctx.roundRect(Math.max(2, Math.min(w - bw - 2, px - bw / 2)), 2, bw, 16, 4);
-  ctx.fill();
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 10px "JetBrains Mono", monospace';
-  ctx.fillText(label, Math.max(2, Math.min(w - bw - 2, px - bw / 2)) + bw / 2, 13.5);
+  renderKfTimeline({
+    kfCanvas: el.kfTimelineCanvas,
+    capturedFrames,
+    fps: scanFpsNow(),
+    lastAuditFlags,
+    userMarkedKeys,
+    timelinePlayheadSec,
+    kfCurrentIdx,
+  });
 }
 
 let timelineDragging = false;
 function scrubTimelineFromClientX(clientX) {
-  const cv = el.kfTimelineCanvas;
-  if (!cv || capturedFrames.length === 0) return;
-  const rect = cv.getBoundingClientRect();
-  const padX = 18;
-  const usableW = Math.max(1, rect.width - padX * 2);
-  const u = Math.max(0, Math.min(1, (clientX - rect.left - padX) / usableW));
-  const t0 = Number(capturedFrames[0].t) || 0;
-  const t1 = Number(capturedFrames[capturedFrames.length - 1].t) || t0;
-  const target = t0 + u * Math.max(0.001, t1 - t0);
-  let best = 0;
-  let bestD = Infinity;
-  for (let i = 0; i < capturedFrames.length; i++) {
-    const d = Math.abs((Number(capturedFrames[i].t) || 0) - target);
-    if (d < bestD) { bestD = d; best = i; }
-  }
-  jumpToKfFrame(best);
+  const res = computeScrubTimeFromClientX(clientX, {
+    kfCanvas: el.kfTimelineCanvas,
+    capturedFrames,
+  });
+  if (res) jumpToKfFrame(res.frameIdx);
 }
 
 el.kfTimelineCanvas?.addEventListener('pointerdown', (ev) => {

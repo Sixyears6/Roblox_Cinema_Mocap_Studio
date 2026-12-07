@@ -1,11 +1,11 @@
 # Roblox Cinema Mocap Studio — Python Dependencies
 # Core Local RTMW3D (DirectML / CPU) & Mocap v2 Backend
-numpy>=1.24.0
-opencv-python>=4.8.0
-Pillow>=10.0.0
-onnxruntime-directml>=1.17.0; sys_platform == "win32"
-onnxruntime>=1.17.0; sys_platform != "win32"
-rtmlib>=0.0.10
+numpy>=1.26.0,<2.6.0
+opencv-python>=4.8.0,<6.0.0
+Pillow>=10.0.0,<14.0.0
+onnxruntime-directml>=1.17.0,<1.25.0; sys_platform == "win32"
+onnxruntime>=1.17.0,<1.25.0; sys_platform != "win32"
+rtmlib>=0.0.10,<0.1.0
 
 # Note:
 # - Multi-actor tracking (`actor_tracker.py`), `mocap_schema.py`, `motion_filters.py`,
