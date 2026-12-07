@@ -542,7 +542,7 @@ function solveTwoBoneLimb(pA, pB, pC, parentWorldQuat, opts = {}) {
           if (geomLocal.lengthSq() > 1e-6) {
             geomLocal.normalize();
 
-            const validGeom = isLeg ? (geomLocal.z > 0.25) : true;
+            const validGeom = isLeg ? (geomLocal.z > 0.25) : (geomLocal.z > 0.05);
             if (validGeom) {
               const wGeom = isLeg
                 ? smoothstep((bendDeg - 18) / 24)
@@ -558,7 +558,7 @@ function solveTwoBoneLimb(pA, pB, pC, parentWorldQuat, opts = {}) {
             }
           }
         }
-      } else if (isLeg) {
+      } else {
 
         poleRef.lerpVectors(priorPole, zeroTwistPole, 0.35).normalize();
       }
@@ -568,8 +568,8 @@ function solveTwoBoneLimb(pA, pB, pC, parentWorldQuat, opts = {}) {
   let qUpper = aimWithPole(DOWN_VEC, vU_local, FWD_VEC, poleRef, priorPole);
   const upLim = isLeg ? rigConfig.anatomicalLimits.leftUpperLeg : rigConfig.anatomicalLimits.leftUpperArm;
 
-  const minTw = isLeg ? Math.max(upLim.minTwistRad, -0.50) : Math.max(upLim.minTwistRad, -1.15);
-  const maxTw = isLeg ? Math.min(upLim.maxTwistRad, 0.50) : Math.min(upLim.maxTwistRad, 1.15);
+  const minTw = isLeg ? Math.max(upLim.minTwistRad, -0.50) : Math.max(upLim.minTwistRad, -0.65);
+  const maxTw = isLeg ? Math.min(upLim.maxTwistRad, 0.50) : Math.min(upLim.maxTwistRad, 0.65);
   qUpper = clampSwingTwist(qUpper, upLim.axis, upLim.maxSwingRad, minTw, maxTw);
 
   const outPoleLocal = FWD_VEC.clone().applyQuaternion(qUpper).normalize();
@@ -1273,7 +1273,7 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
       actorState.limbAmbiguous[armGroup] = picked.ambiguous;
     }
     actorState.lastPoles[poleSlot] = armRes.bendDirLocal || armRes.poleLocal;
-    const qUaTarget = clampSwingTwist(armRes.qUpper, DOWN_VEC, Math.PI, -1.15, 1.15);
+    const qUaTarget = clampSwingTwist(armRes.qUpper, DOWN_VEC, Math.PI, -0.65, 0.65);
     adaptiveSlerp(Q[uaKey], qUaTarget, alpha, snapInstant);
     adaptiveSlerp(Q[laKey], armRes.qLower, alpha, snapInstant);
     Q[handKey].set(0, 0, 0, 1);
