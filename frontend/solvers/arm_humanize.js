@@ -1,5 +1,5 @@
-import * as THREE from './vendor/three/build/three.module.js';
-import rigConfig from './rig_config.json' with { type: 'json' };
+import * as THREE from '../../vendor/three/build/three.module.js';
+import rigConfig from '../../rig_config.json' with { type: 'json' };
 import { aimWithPole, clampSwingTwist, sanitizeQuat } from './rig_solver.js';
 import { smoothstep } from './motion_filters.js';
 
@@ -62,10 +62,7 @@ function armChain(actor, side) {
   return { sign, qClav, qUa, qLa, shoulder, elbow, wrist };
 }
 
-/**
- * Normalized distance to the torso ellipsoid surface.
- * Values < 1.0 indicate penetration inside the torso volume.
- */
+
 function torsoEllipsoidDist(p) {
   if (p.y < -0.32 || p.y > 0.50) return 2.0;
   const y = p.y - CHEST_Y;
@@ -98,9 +95,7 @@ function measurePenetration(a, b) {
   return { minDist, deepestPt };
 }
 
-/**
- * Soft distance-weighted ellipsoid push-out for a point penetrating the torso.
- */
+
 function softPushPointOut(pt, shoulder, sign) {
   const out = pt.clone();
   const maxReach = UPPER_LEN + LOWER_LEN - 0.015;
@@ -113,7 +108,7 @@ function softPushPointOut(pt, shoulder, sign) {
   const pushDist = (pen * Math.max(RX, RZ) + SOFT_MARGIN) * (0.4 + 0.6 * weight);
   out.addScaledVector(normal, pushDist);
 
-  // Ensure segment clearance with a gentle secondary push if still inside
+
   if (torsoEllipsoidDist(out) < 1.0) {
     const n2 = torsoEllipsoidNormal(out, sign);
     out.addScaledVector(n2, (1.0 - torsoEllipsoidDist(out)) * Math.max(RX, RZ) + 0.02);
@@ -164,11 +159,7 @@ function solveSoftArmToWrist(chain, targetWrist, poleHint, side) {
   return { qUpper, qLower };
 }
 
-/**
- * Soft distance-weighted ellipsoid torso anti-clipping ONLY.
- * - Bypassed completely when pose source is SMPL (no hard arm forcing).
- * - Never locks elbow angles when arms are already clear of the torso.
- */
+
 export function humanizeActorArms(actor, frameObj = null, prev = null, opts = {}) {
   const report = { left: null, right: null, changed: false };
   if (!actor?.quats) return report;
@@ -200,15 +191,15 @@ export function humanizeActorArms(actor, frameObj = null, prev = null, opts = {}
       : (penLower.deepestPt || chain.elbow);
     const penWeight = smoothstep((1.0 - minDist) / 0.35);
 
-    // Push wrist out if wrist itself penetrates, AND nudge wrist forward/outward if
-    // the shoulder->wrist chord cuts through the torso (e.g. cross-body reach).
+
+
     const pushed = softPushPointOut(chain.wrist, chain.shoulder, chain.sign);
     const targetWrist = pushed.point.clone();
     const chordPen = measurePenetration(chain.shoulder, targetWrist);
     if (chordPen.minDist < 1.0 && chordPen.deepestPt) {
       const cPen = 1.0 - chordPen.minDist;
       const pushDir = torsoEllipsoidNormal(chordPen.deepestPt, chain.sign);
-      // Prefer pushing forward (+Z) when arm crosses directly through torso midline
+
       if (Math.abs(pushDir.z) < 0.45) {
         pushDir.z = (chordPen.deepestPt.z >= 0 ? 1 : -1) * 0.75;
         pushDir.normalize();
@@ -222,8 +213,8 @@ export function humanizeActorArms(actor, frameObj = null, prev = null, opts = {}
       }
     }
 
-    // Guide elbow pole outward along ellipsoid normal at the deepest penetration point
-    // so the elbow clears the torso instead of folding back inside it.
+
+
     const chord = targetWrist.clone().sub(chain.shoulder);
     const chordN = chord.lengthSq() > 1e-8 ? chord.normalize() : new THREE.Vector3(0, -1, 0);
     const outNorm = torsoEllipsoidNormal(deepestPt, chain.sign);
@@ -239,7 +230,7 @@ export function humanizeActorArms(actor, frameObj = null, prev = null, opts = {}
       outPole.normalize();
       if (curPole.lengthSq() > 1e-6) {
         curPole.normalize();
-        // Blend smoothly from natural elbow plane toward outward surface normal by penetration weight
+
         pole = curPole.lerp(outPole, Math.max(0.55, penWeight)).normalize();
       } else {
         pole = outPole;
@@ -251,7 +242,7 @@ export function humanizeActorArms(actor, frameObj = null, prev = null, opts = {}
     }
 
     const solved = solveSoftArmToWrist(chain, targetWrist, pole, side);
-    // Soft distance-weighted blend between original pose and cleared pose
+
     const blendW = Math.max(pushed.weight, penWeight);
     const qUpperOut = chain.qUa.clone().slerp(solved.qUpper, blendW).normalize();
     const qLowerOut = chain.qLa.clone().slerp(solved.qLower, blendW).normalize();
@@ -259,7 +250,7 @@ export function humanizeActorArms(actor, frameObj = null, prev = null, opts = {}
     writeJoint(actor, frameObj, ua, qUpperOut);
     writeJoint(actor, frameObj, la, qLowerOut);
 
-    // Gentle anatomical safety clamp on hand only when arm was adjusted
+
     const qHand = clampSwingTwist(qOf(actor, ha), handLim.axis, handLim.maxSwingRad, handLim.minTwistRad, handLim.maxTwistRad);
     writeJoint(actor, frameObj, ha, qHand);
 

@@ -1,5 +1,5 @@
-import * as THREE from './vendor/three/build/three.module.js';
-import rigConfig from './rig_config.json' with { type: 'json' };
+import * as THREE from '../../vendor/three/build/three.module.js';
+import rigConfig from '../../rig_config.json' with { type: 'json' };
 import { QuaternionOneEuroFilter, smoothstep } from './motion_filters.js';
 
 export const RIG_CONFIG = rigConfig;
@@ -39,7 +39,7 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const lerp = (a, b, t) => a + (b - a) * t;
 const safeNum = (v, fallback = 0) => (Number.isFinite(v) ? v : fallback);
 
-// Pre-allocated scratch math objects for hot loops (never returned to callers)
+
 const _vA = new THREE.Vector3();
 const _vB = new THREE.Vector3();
 const _vC = new THREE.Vector3();
@@ -162,8 +162,8 @@ export function aimWithPole(boneRestAxis, targetDir, frontRestAxis, poleDir, pre
   t2.addScaledVector(t1, -t2.dot(t1));
   const rawProjLen = t2.length();
 
-  // Temporal pole-vector continuity near collinear singularity:
-  // When poleDir is nearly parallel to targetDir, smoothly interpolate from prevPoleDir.
+
+
   if (prevPoleDir && rawProjLen < 0.28) {
     const prevOrtho = sanitizeVec3(prevPoleDir, r2);
     prevOrtho.addScaledVector(t1, -prevOrtho.dot(t1));
@@ -174,7 +174,7 @@ export function aimWithPole(boneRestAxis, targetDir, frontRestAxis, poleDir, pre
       } else {
         const curN = t2.clone().divideScalar(rawProjLen);
         const w = smoothstep((rawProjLen - 0.05) / 0.23);
-        // Prevent 180-deg flip when noise crosses collinearity
+
         if (curN.dot(prevOrtho) < -0.5 && rawProjLen < 0.14) {
           t2.copy(prevOrtho);
         } else {
@@ -196,7 +196,7 @@ export function aimWithPole(boneRestAxis, targetDir, frontRestAxis, poleDir, pre
   t2.normalize();
   const t3 = new THREE.Vector3().crossVectors(t1, t2).normalize();
 
-  // R = B_tgt * B_rest^T (both right-handed orthonormal bases)
+
   const b11 = t1.x * r1.x + t2.x * r2.x + t3.x * r3.x;
   const b12 = t1.x * r1.y + t2.x * r2.y + t3.x * r3.y;
   const b13 = t1.x * r1.z + t2.x * r2.z + t3.x * r3.z;
@@ -227,7 +227,7 @@ export function basisQuatFromLeftUp(leftVec, upVec) {
 
   const zAxis = new THREE.Vector3().crossVectors(xTemp, yAxis);
   if (zAxis.lengthSq() < 1e-8) {
-    // Fallback when leftVec and upVec are collinear
+
     const alt = Math.abs(yAxis.z) < 0.9 ? FWD_VEC : LEFT_VEC;
     zAxis.crossVectors(alt, yAxis);
     if (zAxis.lengthSq() < 1e-8) return new THREE.Quaternion();
@@ -265,7 +265,7 @@ export function createSkeletonHierarchy(ThreeNs = THREE, slotIndex = 0) {
   head.position.set(0, 0.0, 0);
   neck.add(head);
 
-  // Character LEFT = +X, Character RIGHT = -X (when facing +Z)
+
   const leftClavicle = new T.Group();
   leftClavicle.position.set(bl.clavicleOffset[0], bl.clavicleOffset[1], bl.clavicleOffset[2]);
   upperTorso.add(leftClavicle);
@@ -434,7 +434,7 @@ function zeroTwistSwing(fromVec, toVec) {
   const d = fromVec.dot(toVec);
   if (d > 0.999999) return new THREE.Quaternion();
   if (d < -0.999999) {
-    // Deterministic 180-degree rotation around Z (sagittal flip) so overhead never twists wildly
+
     return new THREE.Quaternion(0, 0, 1, 0);
   }
   return new THREE.Quaternion().setFromUnitVectors(fromVec, toVec);
@@ -488,7 +488,7 @@ function solveTwoBoneLimb(pA, pB, pC, parentWorldQuat, opts = {}) {
 
   const vU_local = vU_world.clone().normalize().applyQuaternion(invParent).normalize();
 
-  // Base zero-twist front axis (+Z = mặt Đỏ FRONT)
+
   const qSwing0 = zeroTwistSwing(DOWN_VEC, vU_local);
   const zeroTwistPole = FWD_VEC.clone().applyQuaternion(qSwing0);
   zeroTwistPole.addScaledVector(vU_local, -zeroTwistPole.dot(vU_local));
@@ -503,7 +503,7 @@ function solveTwoBoneLimb(pA, pB, pC, parentWorldQuat, opts = {}) {
   }
   if (!priorPole && poleWorldHint && poleWorldHint.lengthSq() > 1e-6) {
     const pLocal = poleWorldHint.clone().applyQuaternion(invParent);
-    // FIX #1a: poleWorldHint của tay trỏ ra sau khuỷu (-Z), cần đảo dấu để khớp FWD_VEC (+Z)
+
     if (!isLeg) pLocal.negate();
     pLocal.addScaledVector(vU_local, -pLocal.dot(vU_local));
     if (pLocal.lengthSq() > 1e-5) priorPole = pLocal.normalize();
@@ -529,7 +529,7 @@ function solveTwoBoneLimb(pA, pB, pC, parentWorldQuat, opts = {}) {
         const chordN = chord.clone().normalize();
         const ab = new THREE.Vector3().subVectors(midPt, pA);
         const geomWorld = ab.clone().addScaledVector(chordN, -ab.dot(chordN));
-        // FIX #1b: Khuỷu tay lồi về SAU (-Z), phải đảo dấu để geomWorld trỏ về mặt TRƯỚC (+Z)
+
         if (!isLeg) geomWorld.negate();
 
         if (geomWorld.lengthSq() > 1e-6) {
@@ -537,7 +537,7 @@ function solveTwoBoneLimb(pA, pB, pC, parentWorldQuat, opts = {}) {
           geomLocal.addScaledVector(vU_local, -geomLocal.dot(vU_local));
           if (geomLocal.lengthSq() > 1e-6) {
             geomLocal.normalize();
-            // FIX #2: Chân chỉ chấp nhận hướng gối về trước, không xoay ngang 90 độ khi đứng thẳng
+
             const validGeom = isLeg ? (geomLocal.z > 0.25) : true;
             if (validGeom) {
               const wGeom = isLeg
@@ -555,7 +555,7 @@ function solveTwoBoneLimb(pA, pB, pC, parentWorldQuat, opts = {}) {
           }
         }
       } else if (isLeg) {
-        // Khi chân đứng thẳng (<18°), kéo mượt về zeroTwistPole để mặt Đỏ (F) luôn hướng ra trước
+
         poleRef.lerpVectors(priorPole, zeroTwistPole, 0.35).normalize();
       }
     }
@@ -563,7 +563,7 @@ function solveTwoBoneLimb(pA, pB, pC, parentWorldQuat, opts = {}) {
 
   let qUpper = aimWithPole(DOWN_VEC, vU_local, FWD_VEC, poleRef, priorPole);
   const upLim = isLeg ? rigConfig.anatomicalLimits.leftUpperLeg : rigConfig.anatomicalLimits.leftUpperArm;
-  // Kẹp twist chặt hơn cho đùi (±28°) và cánh tay (±65°) để chống lật mặt B/L/R ra trước
+
   const minTw = isLeg ? Math.max(upLim.minTwistRad, -0.50) : Math.max(upLim.minTwistRad, -1.15);
   const maxTw = isLeg ? Math.min(upLim.maxTwistRad, 0.50) : Math.min(upLim.maxTwistRad, 1.15);
   qUpper = clampSwingTwist(qUpper, upLim.axis, upLim.maxSwingRad, minTw, maxTw);
@@ -622,7 +622,7 @@ function solveHandLocal(
   const hasLm = vis(wristIdx) >= 0.30 && vis(pinkyIdx) >= 0.30 && vis(indexIdx) >= 0.30;
   if (!hasSig && !hasLm) return new THREE.Quaternion();
 
-  const restPalm = new THREE.Vector3(-sideSign, 0, 0); // L: [-1,0,0], R: [+1,0,0]
+  const restPalm = new THREE.Vector3(-sideSign, 0, 0);
   let handDirW;
   let palmNormalW;
 
@@ -640,7 +640,7 @@ function solveHandLocal(
 
     const vIdx = new THREE.Vector3().subVectors(idx, wr);
     const vPnk = new THREE.Vector3().subVectors(pnk, wr);
-    // Left (+X): (pinky - wrist) x (index - wrist) -> -X inward; Right (-X): (index - wrist) x (pinky - wrist) -> +X inward
+
     palmNormalW = sideSign > 0
       ? new THREE.Vector3().crossVectors(vPnk, vIdx)
       : new THREE.Vector3().crossVectors(vIdx, vPnk);
@@ -714,9 +714,9 @@ function solveFootLocal(
   return sanitizeQuat(qFoot);
 }
 
-// ------------------------------------------------------------------
-// Rotation-to-Rotation Retargeting: SMPL -> Roblox R15
-// ------------------------------------------------------------------
+
+
+
 const SMPL_TO_R15_REST_OFFSETS = Object.freeze(
   Object.fromEntries(
     Object.entries(rigConfig.restPoseCalibration.smplToR15RestOffsets).map(([k, q]) => [
@@ -756,7 +756,7 @@ function extractSmplQuatMap(smplInput) {
   if (!smplInput || typeof smplInput !== 'object') return out;
   const names = rigConfig.restPoseCalibration.smpl24Names || [];
 
-  // Format A: smplInput.quats (dict keyed by SMPL or R15 names)
+
   const srcDict = smplInput.quats && typeof smplInput.quats === 'object' ? smplInput.quats : smplInput;
   for (const [k, v] of Object.entries(srcDict)) {
     if (k === 'transl' || k === 'rootPos' || k === 'foot_contact' || k === 'body_pose' || k === 'rotvecs' || k === 'quats') {
@@ -767,9 +767,9 @@ function extractSmplQuatMap(smplInput) {
     }
   }
 
-  // Format B: smplInput.body_pose / smplInput.rotvecs
-  // Supports nested [[rx,ry,rz],...] (23 or 24 entries) AND flat numeric arrays
-  // (69 = 23*3 rotvecs, 72 = 24*3 rotvecs, 92 = 23*4 quats, 96 = 24*4 quats).
+
+
+
   const arr = Array.isArray(smplInput.rotvecs)
     ? smplInput.rotvecs
     : Array.isArray(smplInput.body_pose)
@@ -806,12 +806,7 @@ function extractSmplQuatMap(smplInput) {
   return out;
 }
 
-/**
- * Direct Rotation-to-Rotation retargeting from SMPL local joint rotations to
- * Roblox R15 local quaternions with exact rest-pose basis conjugation:
- *   q_r15_local = B_parent^-1 * q_smpl_local * B_child
- * Bypasses aimWithPole; applies only clampSwingTwist anatomical safety limits.
- */
+
 export function retargetSmplToR15(smplInput, opts = {}) {
   const applyLimits = opts.applyLimits !== false;
   const smplMap = extractSmplQuatMap(smplInput);
@@ -823,7 +818,7 @@ export function retargetSmplToR15(smplInput, opts = {}) {
     return new THREE.Quaternion();
   };
 
-  // Compose spine2 * spine3 onto upperTorso when both exist
+
   let qUpperTorsoSmpl = pick('spine2', 'upperTorso');
   if (smplMap.spine2 && smplMap.spine3) {
     qUpperTorsoSmpl = smplMap.spine2.clone().multiply(smplMap.spine3).normalize();
@@ -872,6 +867,10 @@ export function retargetSmplToR15(smplInput, opts = {}) {
     }
     quats[k] = sanitizeQuat(qR15);
   }
+  quats.leftHand = new THREE.Quaternion();
+  quats.rightHand = new THREE.Quaternion();
+  quats.leftFoot = new THREE.Quaternion();
+  quats.rightFoot = new THREE.Quaternion();
 
   const rawRoot = smplInput?.rootPos || smplInput?.transl || [0, 0, 0];
   const rootPos = [
@@ -1026,9 +1025,9 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
   const clavBudget = clamp(sig?.dofBudgets?.clavicle ?? 1.0, 0.0, 1.0);
   const extremityBudget = clamp(sig?.dofBudgets?.extremity ?? 1.0, 0.0, 1.0);
 
-  // ------------------------------------------------------------------
-  // 1. 3-SEGMENT SPINE + PELVIS (lowerTorso, midTorso, upperTorso)
-  // ------------------------------------------------------------------
+
+
+
   const hipMid = new THREE.Vector3().addVectors(lHip, rHip).multiplyScalar(0.5);
   const shMid = new THREE.Vector3().addVectors(lSh, rSh).multiplyScalar(0.5);
   const rawSpine = new THREE.Vector3().subVectors(shMid, hipMid);
@@ -1099,9 +1098,9 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
   qUpperWorldTarget = qLowerTarget.clone().multiply(qMidTarget).multiply(qUpperTarget);
   const chestUpWorld = UP_VEC.clone().applyQuaternion(qUpperWorldTarget).normalize();
 
-  // ------------------------------------------------------------------
-  // 2. NECK & HEAD (neck 40% + head 60%, relative to chestUpWorld)
-  // ------------------------------------------------------------------
+
+
+
   let qNeckTarget = new THREE.Quaternion();
   let qHeadTarget = new THREE.Quaternion();
 
@@ -1166,7 +1165,7 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
     qHeadTarget = qNeckTarget.clone().invert().multiply(qNeckHeadDelta);
   }
 
-  // Smooth spine & neck/head onto actorState.quats
+
   const Q = actorState.quats;
   adaptiveSlerp(Q.lowerTorso, qLowerTarget, alpha * 0.9, snapInstant);
   adaptiveSlerp(Q.midTorso, qMidTarget, alpha * 0.9, snapInstant);
@@ -1184,9 +1183,9 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
     actorState.lastPoles = { armL: null, armR: null, legL: null, legR: null };
   }
 
-  // ------------------------------------------------------------------
-  // 3. CLAVICLES + 2-BONE POLE-VECTOR ARMS + HANDS
-  // ------------------------------------------------------------------
+
+
+
   const restLeftArmQ = new THREE.Quaternion().setFromAxisAngle(FWD_VEC, 0.06);
   const restRightArmQ = new THREE.Quaternion().setFromAxisAngle(FWD_VEC, -0.06);
 
@@ -1224,7 +1223,7 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
     const elUse = aligned.pB;
     const wrUse = aligned.pC;
 
-    // Clavicle elevation & protraction from chest-local upper arm direction
+
     const vArmInChest = new THREE.Vector3().subVectors(elUse, shPos);
     if (vArmInChest.lengthSq() > 1e-6) vArmInChest.normalize().applyQuaternion(invUpperWorld).normalize();
     else vArmInChest.set(0, -1, 0);
@@ -1240,7 +1239,7 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
     elevRad *= clavBudget;
     protractRad *= clavBudget;
 
-    // Khóa xương đòn cho mesh khối R15 để khớp vai luôn bám sát thân trên
+
     Q[clavKey].set(0, 0, 0, 1);
     const qClavWorld = qUpperWorld.clone();
     const poleSig = sig?.poles?.[poleSlot] ? sanitizeVec3(sig.poles[poleSlot], [0, 0, -1]) : null;
@@ -1252,40 +1251,17 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
     });
     actorState.lastPoles[poleSlot] = armRes.poleLocal;
 
-    let qUpperArmTarget = armRes.qUpper;
-    let qLowerArmTarget = armRes.qLower;
-
-    // Solve hand wrist flexion & inward palm orientation; share forearm pronation/supination twist
-    const qPreLowerWorld = qClavWorld.clone().multiply(qUpperArmTarget).multiply(qLowerArmTarget);
-    const handSig = sig?.hands?.[side] || null;
-    let qHandTarget = solveHandLocal(
-      wlm, lm2d, vis, wrIdx, pnkIdx, idxIdx, sign, qPreLowerWorld, handSig, extremityBudget, zScale
-    );
-
-    if (hasLA && extremityBudget > 0.05 && vis(pnkIdx) >= 0.55 && vis(idxIdx) >= 0.55) {
-      const { twistAngle } = swingTwistDecompose(qHandTarget, DOWN_VEC);
-      if (Math.abs(twistAngle) > 0.08) {
-        const share = clamp(twistAngle * 0.25, -0.55, 0.55);
-        const qForearmTwist = new THREE.Quaternion().setFromAxisAngle(DOWN_VEC, share);
-        qLowerArmTarget = clampSwingTwist(qLowerArmTarget.clone().multiply(qForearmTwist), DOWN_VEC, 2.68, -1.40, 1.40);
-        const qPostLowerWorld = qClavWorld.clone().multiply(qUpperArmTarget).multiply(qLowerArmTarget);
-        qHandTarget = solveHandLocal(
-          wlm, lm2d, vis, wrIdx, pnkIdx, idxIdx, sign, qPostLowerWorld, handSig, extremityBudget, zScale
-        );
-      }
-    }
-
-    adaptiveSlerp(Q[uaKey], qUpperArmTarget, alpha, snapInstant);
-    adaptiveSlerp(Q[laKey], qLowerArmTarget, alpha, snapInstant);
-    adaptiveSlerp(Q[handKey], qHandTarget, alpha, snapInstant);
+    adaptiveSlerp(Q[uaKey], armRes.qUpper, alpha, snapInstant);
+    adaptiveSlerp(Q[laKey], armRes.qLower, alpha, snapInstant);
+    Q[handKey].set(0, 0, 0, 1);
   };
 
   solveArmSide('L');
   solveArmSide('R');
 
-  // ------------------------------------------------------------------
-  // 4. 2-BONE POLE-VECTOR LEGS + FEET
-  // ------------------------------------------------------------------
+
+
+
   const solveLegSide = (side) => {
     const isLeft = side === 'L';
     const hipIdx = isLeft ? 23 : 24;
@@ -1326,21 +1302,16 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
     adaptiveSlerp(Q[ulKey], legRes.qUpper, alpha, snapInstant);
     adaptiveSlerp(Q[llKey], legRes.qLower, alpha, snapInstant);
 
-    const qLowerLegWorld = qLowerWorld.clone().multiply(Q[ulKey]).multiply(Q[llKey]);
-    const footSig = sig?.feet?.[side] || null;
-    const qFootTarget = solveFootLocal(
-      wlm, lm2d, vis, kneeIdx, ankIdx, heelIdx, toeIdx, qLowerLegWorld, footSig, extremityBudget, zScale
-    );
-    adaptiveSlerp(Q[footKey], qFootTarget, alpha, snapInstant);
+    Q[footKey].set(0, 0, 0, 1);
     return legRes.bendRad;
   };
 
   const lKneeBend = solveLegSide('L');
   const rKneeBend = solveLegSide('R');
 
-  // ------------------------------------------------------------------
-  // 5. ROOT POSITION & FLOOR ALIGNMENT
-  // ------------------------------------------------------------------
+
+
+
   let minY = 1, maxY = 0, minX = 1, maxX = 0;
   for (const p of (lm2d || [])) {
     if ((p?.visibility ?? 0) > 0.34) {
@@ -1384,9 +1355,9 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
     zDepth + safeNum(d[2]),
   ], snapInstant ? 1.0 : alpha);
 
-  // ------------------------------------------------------------------
-  // 6. SANITIZE, SPIKE GUARD, SYNC TO RIG & SCAPULA FOLLOW
-  // ------------------------------------------------------------------
+
+
+
   const quatsCopy = {};
   const SPIKE_MAX = (125 * Math.PI) / 180;
   if (!actorState.lastStableQuats) actorState.lastStableQuats = {};
@@ -1452,8 +1423,8 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
   };
 }
 
-// Re-export Blender & Roblox exporters from dedicated module for full backward compatibility
+
 export {
   generateBlenderPythonScriptFromPayload,
   generateRobloxLuaScriptFromPayload,
-} from './exporters.js';
+} from '../exporters/exporters.js';

@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from motion_filters import (
+from backend.motion.motion_filters import (
     alpha_1e as _alpha_1e,
     apply_bidirectional_one_euro as _apply_bidirectional_one_euro,
     apply_two_bone_foot_lock as apply_foot_lock,
@@ -15,17 +15,17 @@ from motion_filters import (
     _smooth_feet,
 )
 
-# MediaPipe-33 indices corresponding to our COCO-17 R15 skeleton
+
 BODY_IDXS = [0, 2, 5, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]
 FOOT_IDXS = [29, 30, 31, 32]
 _FOOT_SIDE = {"L": (29, 31, 27), "R": (30, 32, 28)}
 LIMB_EDGES = [
-    (11, 13), (13, 15),  # Left arm
-    (12, 14), (14, 16),  # Right arm
-    (23, 25), (25, 27),  # Left leg
-    (24, 26), (26, 28),  # Right leg
-    (23, 11), (24, 12),  # Torso sides
-    (11, 12), (23, 24),  # Shoulders & hips
+    (11, 13), (13, 15),
+    (12, 14), (14, 16),
+    (23, 25), (25, 27),
+    (24, 26), (26, 28),
+    (23, 11), (24, 12),
+    (11, 12), (23, 24),
 ]
 
 
@@ -68,13 +68,13 @@ PROFILE_BOUNDS = {
 }
 
 
-# Kiểu video: người thật, anime vẽ tay 2D, nhân vật 3D render (MMD, game, Roblox...).
+
 VIDEO_STYLES = ("REAL_LIFE", "ANIME_2D", "CG_3D")
 
 
 def default_profile_for(style: str, shot: str, motion: str) -> dict:
-    # CG 3D có đổ bóng thật nên độ sâu đáng tin gần bằng người thật,
-    # nhưng tỉ lệ cơ thể thường cách điệu nên đặt giữa người thật và anime.
+
+
     cfg = {
         "z_scale": {"ANIME_2D": 0.88, "CG_3D": 0.91}.get(style, 0.94),
         "actor_z_sep": 0.55 if shot == "GROUP_MULTI" else 0.35,
@@ -179,8 +179,8 @@ def classify_video_profile(frames: list, frames_bgr: list, style_override: str |
         style = style_override
         style_source = "user"
     elif frames_bgr:
-        # Đoán tự động bằng 4 tiêu chí màu/cạnh: chỉ phân biệt người thật với anime 2D,
-        # không nhận ra CG 3D. Khi đoán sai, người dùng chọn kiểu video trong bảng Quét.
+
+
         sample_step = max(1, len(frames_bgr) // 6)
         flat_ratios = []
         sat_means = []
@@ -307,8 +307,8 @@ def _gate_truncated_landmarks(frames: list) -> list:
     return out
 
 
-# One-Euro filter functions (_alpha_1e, _one_euro_1d, _apply_bidirectional_one_euro)
-# are imported from motion_filters.py.
+
+
 
 
 def learn_from_user_fix(mem_path: Path, profile_key: str, delta: dict) -> dict:
@@ -415,7 +415,7 @@ def evaluate_sequence(frames: list, aspect: float = 16.0 / 9.0, z_scale: float =
             "mean_reproj_deg": 90.0, "spike_count": 0, "gap_count": 0,
         }
 
-    # 1. Continuity (missed gaps inside continuous shots)
+
     gap_count = 0
     detected_n = 0
     for i, fr in enumerate(frames):
@@ -429,7 +429,7 @@ def evaluate_sequence(frames: list, aspect: float = 16.0 / 9.0, z_scale: float =
                 gap_count += 1
     continuity = 100.0 if detected_n == 0 else max(0.0, 100.0 - (gap_count / max(1, detected_n + gap_count)) * 180.0)
 
-    # 2. 2D-vs-3D Reprojection alignment + 4. Anatomy / Bone-length stability
+
     reproj_angles = []
     anat_penalties = 0
     anat_checks = 0
@@ -439,7 +439,7 @@ def evaluate_sequence(frames: list, aspect: float = 16.0 / 9.0, z_scale: float =
         wlms = fr.get("worldLandmarks") or []
         l2ds = fr.get("landmarks") or []
         for wlm, l2d in zip(wlms, l2ds):
-            # Upright torso sanity (gated by 2D uprightness so legitimate handstands are not penalized)
+
             if l2d[11]["visibility"] >= 0.35 and l2d[12]["visibility"] >= 0.35 and l2d[23]["visibility"] >= 0.35 and l2d[24]["visibility"] >= 0.35:
                 anat_checks += 1
                 sh_y = 0.5 * (wlm[11]["y"] + wlm[12]["y"])
@@ -447,7 +447,7 @@ def evaluate_sequence(frames: list, aspect: float = 16.0 / 9.0, z_scale: float =
                 sh_y_2d = 0.5 * (l2d[11]["y"] + l2d[12]["y"])
                 hp_y_2d = 0.5 * (l2d[23]["y"] + l2d[24]["y"])
                 upright_2d = hp_y_2d > sh_y_2d + 0.05
-                if hp_y <= sh_y + 0.02 and upright_2d:  # corrupted 3D spine despite upright 2D!
+                if hp_y <= sh_y + 0.02 and upright_2d:
                     anat_penalties += 1
 
             for a, b in LIMB_EDGES:
@@ -455,11 +455,11 @@ def evaluate_sequence(frames: list, aspect: float = 16.0 / 9.0, z_scale: float =
                 vb = l2d[b].get("visibility", 0.0)
                 if va < 0.35 or vb < 0.35:
                     continue
-                # Ground-truth 2D direction (aspect-corrected, Y-up)
+
                 dx2 = (l2d[b]["x"] - l2d[a]["x"]) * aspect
                 dy2 = -(l2d[b]["y"] - l2d[a]["y"])
                 n2 = math.hypot(dx2, dy2)
-                # 3D R15 projected XY direction (Y-up)
+
                 dx3 = wlm[b]["x"] - wlm[a]["x"]
                 dy3 = -(wlm[b]["y"] - wlm[a]["y"])
                 dz3 = -(wlm[b]["z"] - wlm[a]["z"]) * z_scale
@@ -474,10 +474,10 @@ def evaluate_sequence(frames: list, aspect: float = 16.0 / 9.0, z_scale: float =
                         limb_lengths[(a, b)].append(l3)
 
     mean_reproj_deg = float(np.mean(reproj_angles)) if reproj_angles else 15.0
-    # 0 deg error -> 100 pts, 30 deg error -> 25 pts
+
     reproj = max(0.0, min(100.0, 100.0 - mean_reproj_deg * 2.5))
 
-    # Bone-length Coefficient of Variation (lower CV = more physically consistent 3D depth scale!)
+
     cvs = []
     for lens in limb_lengths.values():
         if len(lens) >= 4:
@@ -488,7 +488,7 @@ def evaluate_sequence(frames: list, aspect: float = 16.0 / 9.0, z_scale: float =
     inv_pen = (anat_penalties / max(1, anat_checks)) * 60.0
     anatomy = max(0.0, min(100.0, 100.0 - mean_cv * 120.0 - inv_pen))
 
-    # 3. Temporal Smoothness (detects 1-frame outlier spikes without hurting real fast movement!)
+
     spike_count = 0
     triplet_checks = 0
     for i in range(1, n - 1):
@@ -562,7 +562,7 @@ def _apply_despike(frames: list, z_scale: float = 0.55) -> tuple[list, int]:
                 dev_mid = math.sqrt((a1[j]["x"] - mx) ** 2 + (a1[j]["y"] - my) ** 2 + ((a1[j]["z"] - mz) * z_scale) ** 2)
                 span = math.sqrt((a2[j]["x"] - a0[j]["x"]) ** 2 + (a2[j]["y"] - a0[j]["y"]) ** 2 + ((a2[j]["z"] - a0[j]["z"]) * z_scale) ** 2)
                 if dev_mid > 0.085 and dev_mid > max(0.08, span * 1.45):
-                    # Pull glitch 78% toward continuous trajectory midpoint
+
                     a1[j]["x"] = round(a1[j]["x"] * 0.22 + mx * 0.78, 4)
                     a1[j]["y"] = round(a1[j]["y"] * 0.22 + my * 0.78, 4)
                     a1[j]["z"] = round(a1[j]["z"] * 0.22 + mz * 0.78, 4)
@@ -594,7 +594,7 @@ def _apply_2d_guided_alignment(frames: list, aspect: float = 16.0 / 9.0, blend: 
                     if l2d[a].get("visibility", 0.0) < 0.35 or l2d[b].get("visibility", 0.0) < 0.35:
                         continue
                     dx2 = (l2d[b]["x"] - l2d[a]["x"]) * aspect
-                    dy2 = (l2d[b]["y"] - l2d[a]["y"])  # both wlm.y and l2d.y are Y-down here!
+                    dy2 = (l2d[b]["y"] - l2d[a]["y"])
                     n2 = math.hypot(dx2, dy2)
                     dx3 = wlm[b]["x"] - wlm[a]["x"]
                     dy3 = wlm[b]["y"] - wlm[a]["y"]
@@ -608,7 +608,7 @@ def _apply_2d_guided_alignment(frames: list, aspect: float = 16.0 / 9.0, blend: 
                         shift_y = (wlm[a]["y"] + new_dy) - wlm[b]["y"]
                         wlm[b]["x"] = round(wlm[b]["x"] + shift_x, 4)
                         wlm[b]["y"] = round(wlm[b]["y"] + shift_y, 4)
-                        # Carry downstream tip + distal hand/foot joints along the FK chain
+
                         if b == p_mid:
                             if l2d[p_tip].get("visibility", 0.0) >= 0.35:
                                 wlm[p_tip]["x"] = round(wlm[p_tip]["x"] + shift_x, 4)
@@ -727,7 +727,7 @@ def build_rig_signals_sequence(frames: list, cfg: dict | None = None) -> list:
             )
             chest_up = list(pelvis_up)
 
-            # Neck & Head
+
             nose = pt(0)
             has_ears = vis(7) >= 0.30 and vis(8) >= 0.30
             has_eyes = vis(2) >= 0.30 and vis(5) >= 0.30
@@ -745,7 +745,7 @@ def build_rig_signals_sequence(frames: list, cfg: dict | None = None) -> list:
                 head_fwd = _v_norm_unit(_v_cross(tuple(chest_left), tuple(chest_up)), (0.0, 0.0, 1.0))
                 neck_up = list(chest_up)
 
-            # Clavicles
+
             clavicles = {}
             for side, sh_i, el_i in (("L", 11, 13), ("R", 12, 14)):
                 c_conf = round(min(vis(sh_i), vis(el_i)), 3) if (vis(sh_i) >= 0.30 and vis(el_i) >= 0.30) else 0.0
@@ -758,7 +758,7 @@ def build_rig_signals_sequence(frames: list, cfg: dict | None = None) -> list:
                     "conf": c_conf,
                 }
 
-            # Hands
+
             hands = {}
             for side, sign, wr_i, pnk_i, idx_i in (("L", 1.0, 15, 17, 19), ("R", -1.0, 16, 18, 20)):
                 rest_palm = (-sign, 0.0, 0.0)
@@ -776,7 +776,7 @@ def build_rig_signals_sequence(frames: list, cfg: dict | None = None) -> list:
                     h_conf = 0.0
                 hands[side] = {"dir": h_dir, "palmNormal": palm_n, "conf": h_conf}
 
-            # Feet
+
             feet = {}
             for side, kn_i, an_i, hl_i, to_i in (("L", 25, 27, 29, 31), ("R", 26, 28, 30, 32)):
                 if vis(an_i) >= 0.30 and vis(hl_i) >= 0.30 and vis(to_i) >= 0.30:
@@ -795,7 +795,7 @@ def build_rig_signals_sequence(frames: list, cfg: dict | None = None) -> list:
                     f_conf = 0.0
                 feet[side] = {"heelToToe": h2t, "ankleUp": ank_up, "conf": f_conf}
 
-            # 2-bone limb pole vectors
+
             def _pole(a_i: int, b_i: int, c_i: int, fallback: tuple[float, float, float]) -> list[float]:
                 if vis(a_i) < 0.30 or vis(b_i) < 0.30 or vis(c_i) < 0.30:
                     return _v_norm_unit(fallback, fallback)
@@ -860,7 +860,7 @@ def get_learned_depth_cfg(mem_path: Path, frames: list, frames_bgr: list) -> dic
     }
 
 
-# 2-Bone Foot-Lock IK (apply_foot_lock) and _smooth_feet are imported from motion_filters.py.
+
 
 
 def run_rsi_refinement(
@@ -889,7 +889,7 @@ def run_rsi_refinement(
     motion_tag = profile_tags["motion"]
     passes = []
 
-    # --- PASS 1: Baseline Evaluation ---
+
     s1 = evaluate_sequence(current, aspect=aspect, z_scale=best_z)
     passes.append({
         "pass": 1,
@@ -902,7 +902,7 @@ def run_rsi_refinement(
     best_score = s1["total"]
     best_metrics = s1
 
-    # --- PASS 2: Recursive Detection Gap Recovery (RTX 3050 Re-scan with Blur Boost + Bridge) ---
+
     cand2 = copy.deepcopy(current)
     recovered_gpu = 0
     recovered_interp = 0
@@ -917,7 +917,7 @@ def run_rsi_refinement(
         if not (w_prev and w_next):
             continue
 
-        # Attempt GPU re-inference with enhanced blur/contrast + interpolated bbox!
+
         got_gpu = False
         if rescan_frame_fn is not None and i < len(frames_bgr):
             bgr = frames_bgr[i]
@@ -942,7 +942,7 @@ def run_rsi_refinement(
                     recovered_gpu += 1
                     got_gpu = True
 
-        # If pure 1-frame motion blur smear, bridge smoothly between i-1 and i+1
+
         if not got_gpu:
             n_act = min(len(w_prev), len(w_next))
             cand2[i]["worldLandmarks"] = [_interp_landmarks(w_prev[a], w_next[a], 0.5) for a in range(n_act)]
@@ -968,7 +968,7 @@ def run_rsi_refinement(
         "accepted": acc2,
     })
 
-    # --- PASS 3: Outlier Despike + 2D-Guided 3D Kinematic Alignment ---
+
     cand3_a, healed_spikes = _apply_despike(current, z_scale=best_z)
     s3_a = evaluate_sequence(cand3_a, aspect=aspect, z_scale=best_z)
     if s3_a["total"] >= best_score:
@@ -1001,7 +1001,7 @@ def run_rsi_refinement(
         "accepted": best_score >= s2["total"],
     })
 
-    # --- PASS 4: Evolutionary Z-Depth Scale Optimization + Persistent Memory Learning ---
+
     z_candidates = sorted(set([round(best_z, 2), 0.85, 0.92, 1.00]))
     won_z = best_z
     for zc in z_candidates:
@@ -1011,7 +1011,7 @@ def run_rsi_refinement(
             best_metrics = sz
             won_z = zc
 
-    # Recommend ideal smoothing based on post-RSI smoothness score
+
     rec_smooth = 0.10 if best_metrics["smoothness"] >= 94.0 else (0.18 if best_metrics["smoothness"] >= 86.0 else 0.28)
     gain = round(best_score - s1["total"], 1)
 
@@ -1123,7 +1123,7 @@ def run_rsi_refinement(
         "passes": passes,
     }
 
-    # Save structured RSI report for Level-2 AI code self-improvement
+
     try:
         (diag_dir / "rsi_report.json").write_text(
             json.dumps(rsi_summary, ensure_ascii=False, indent=2),

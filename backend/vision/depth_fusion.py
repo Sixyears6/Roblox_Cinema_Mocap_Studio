@@ -33,8 +33,8 @@ class DepthAnythingV2Engine:
     def __init__(self, model_path: Path, use_dml: bool = True, device_id: int = 1, input_size: int = 252, crop_depth: bool = True, experimental_depth_fusion: bool = False):
         self.model_path = Path(model_path)
         self.input_size = input_size
-        # Chạy thêm độ sâu trên vùng cắt quanh từng người: cả khung bị bóp còn 252px thì
-        # cánh tay chỉ còn vài pixel, quyết định tay trước/sau thân dễ nhiễu.
+
+
         self.crop_depth = crop_depth
         self.experimental_depth_fusion = bool(experimental_depth_fusion)
         self.lock = threading.Lock()
@@ -105,7 +105,7 @@ class DepthAnythingV2Engine:
         if x1 - x0 < 32 or y1 - y0 < 32:
             return None
         if (x1 - x0) * (y1 - y0) > 0.70 * w * h:
-            return None  # gần bằng cả khung: bản đồ toàn khung đã đủ chi tiết
+            return None
         return (x0, y0, x1, y1), tight
 
     def _aligned_crop_depth(self, bgr: np.ndarray, full_dmap: np.ndarray, boxes):
@@ -138,7 +138,7 @@ class DepthAnythingV2Engine:
         iqr_c = float(np.percentile(crop_t, 75) - np.percentile(crop_t, 25))
         iqr_f = float(np.percentile(full_t, 75) - np.percentile(full_t, 25))
         if iqr_c < 1e-6 or iqr_f < 1e-6:
-            return None  # người và nền gần như cùng độ sâu: không đo được tỉ lệ
+            return None
         a = float(np.clip(iqr_f / iqr_c, 0.02, 50.0))
         b = float(np.median(full_t)) - a * float(np.median(crop_t))
         norm_box = (x0 / w, y0 / h, x1 / w, y1 / h)
@@ -204,7 +204,7 @@ class DepthAnythingV2Engine:
                         zi = 0.0
                     wlm[i]["z"] = round(zi + shift_z, 4)
                     l2d[i]["z"] = wlm[i]["z"]
-                # Keep hand/foot extremities anatomically bounded near wrist/ankle
+
                 for base_i, ext_idxs, max_d in ((15, (17, 19, 21), 0.18), (16, (18, 20, 22), 0.18), (27, (29, 31), 0.24), (28, (30, 32), 0.24)):
                     if base_i < len(wlm):
                         bz = float(wlm[base_i]["z"])
@@ -336,7 +336,7 @@ class DepthAnythingV2Engine:
                     ty = float(np.mean([l2d[i]["y"] for i in torso_pts]))
                     d_torso = self._sample_fg_depth(dmap, tx, ty, radius=4)
 
-                # Bản đồ chi tiết quanh người này (tính lại cùng nhịp với bản đồ toàn khung).
+
                 crop = None
                 if self.crop_depth and dmap is not None and idx < len(frames_bgr):
                     if refreshed or a_slot not in cached_crops:
@@ -352,7 +352,7 @@ class DepthAnythingV2Engine:
                     if crop is not None:
                         crop_used += 1
 
-                # Vị trí cả người trong cảnh dùng bản đồ toàn khung; so tay/chân với thân dùng bản đồ chi tiết.
+
                 d_torso_c = d_torso
                 if crop is not None and d_torso is not None:
                     d_torso_c = self._sample_view(dmap, crop, tx, ty, radius=4)
@@ -396,7 +396,7 @@ class DepthAnythingV2Engine:
                     ratio_u = xy_u / max(0.08, L_u)
 
                     if ratio_u >= 0.94:
-                        # Chân duỗi trong hình vẫn có thể đang bước tới. Đừng bóp Z còn 5 cm.
+
                         if is_leg:
                             dz_u = float(np.clip(dz_u_raw, -0.34, 0.34))
                         else:
@@ -487,9 +487,9 @@ class DepthAnythingV2Engine:
                     wlm[t_i]["z"] = round(float(wlm[m_i]["z"]) + dz_l, 4)
                     l2d[t_i]["z"] = wlm[t_i]["z"]
 
-                # Post-Process Pass: Occlusion-Aware Front/Back + Anti-Torso-Clip!
-                # If a clearly visible wrist/elbow projects inside the 2D torso silhouette,
-                # it is IN FRONT of the body (negative Z in camera space), never behind the back!
+
+
+
                 sh_vis = [i for i in (11, 12, 23, 24) if l2d[i].get("visibility", 0) >= 0.32]
                 if len(sh_vis) >= 3:
                     tx_min = min(l2d[i]["x"] for i in sh_vis) - 0.025
@@ -506,7 +506,7 @@ class DepthAnythingV2Engine:
                         w_vis = l2d[wr_i].get("visibility", 0.0)
                         inside_torso_2d = (tx_min <= wx <= tx_max) and (ty_min <= wy <= ty_max)
                         if inside_torso_2d:
-                            # Clearly visible hand over torso -> MUST be in front (-Z), else occluded behind (+Z)
+
                             target_wr_z = (torso_z - 0.19) if w_vis >= 0.45 else (torso_z + 0.17)
                             if (w_vis >= 0.45 and wlm[wr_i]["z"] > target_wr_z) or (w_vis < 0.45 and wlm[wr_i]["z"] < target_wr_z):
                                 wlm[wr_i]["z"] = round(target_wr_z, 4)
@@ -515,15 +515,15 @@ class DepthAnythingV2Engine:
                                     wlm[el_i]["z"] = round(0.5 * (wlm[sh_i]["z"] + target_wr_z), 4)
                                     l2d[el_i]["z"] = wlm[el_i]["z"]
                         else:
-                            # Anti-Body-Clip: prevent forearm/wrist from slicing inside torso thickness
+
                             if abs(wlm[wr_i]["x"] - torso_x) < 0.22 and ty_min <= wy <= ty_max:
                                 dz_t = wlm[wr_i]["z"] - torso_z
                                 if abs(dz_t) < 0.14:
                                     wlm[wr_i]["z"] = round(torso_z + (-0.16 if dz_t <= 0.02 else 0.16), 4)
                                     l2d[wr_i]["z"] = wlm[wr_i]["z"]
 
-                # Temporal Z-stabilizer for arm joints (elbows 13/14, wrists 15/16)
-                # Prevents binary +Z/-Z sign flips from causing 80-120 deg arm snaps in 1 frame.
+
+
                 for j_i in (13, 14, 15, 16):
                     if j_i >= len(wlm) or l2d[j_i].get("visibility", 0) < 0.30:
                         continue

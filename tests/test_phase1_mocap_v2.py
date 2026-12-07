@@ -18,12 +18,12 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-import actor_tracker
-import depth_curriculum
-import depth_fusion
-import mocap_schema
-import server
-import smpl_engine
+from backend.vision import actor_tracker
+from backend.vision import depth_curriculum
+from backend.vision import depth_fusion
+from backend.motion import mocap_schema
+from backend import server
+from backend.motion import smpl_engine
 
 
 def _make_coco133_mock_person(cx: float, cy: float, z_arm: float = -0.18, foot_conf: float = 0.25):
@@ -49,14 +49,14 @@ def _make_coco133_mock_person(cx: float, cy: float, z_arm: float = -0.18, foot_c
         14: (cx - 24, cy + 100, -0.04),
         15: (cx + 24, cy + 165, 0.02),
         16: (cx - 24, cy + 165, 0.02),
-        # Wholebody feet (17..22)
+
         17: (cx + 26, cy + 178, -0.12),
         18: (cx + 32, cy + 177, -0.11),
         19: (cx + 22, cy + 176, 0.06),
         20: (cx - 26, cy + 178, -0.12),
         21: (cx - 32, cy + 177, -0.11),
         22: (cx - 22, cy + 176, 0.06),
-        # Wholebody hands
+
         95: (cx + 50, cy + 56, z_arm - 0.04),
         96: (cx + 60, cy + 62, z_arm - 0.03),
         108: (cx + 64, cy + 60, z_arm - 0.02),
@@ -85,10 +85,10 @@ class TestPhase1MultiActorTracker(unittest.TestCase):
         def make_box(cx, cy=270.0):
             return [cx - box_w * 0.5, cy - box_h * 0.5, cx + box_w * 0.5, cy + box_h * 0.5, 0.92]
 
-        # Actor A moves left -> right: cx from 160 to 760 (+30 px/frame)
-        # Actor B moves right -> left: cx from 760 to 160 (-30 px/frame)
-        # Exact overlap occurs at frame 10 (cx_a == cx_b == 460).
-        # Occlude Actor B for 3 consecutive frames around crossing: frames 10, 11, 12.
+
+
+
+
         a_id = None
         b_id = None
         for f in range(21):
@@ -97,7 +97,7 @@ class TestPhase1MultiActorTracker(unittest.TestCase):
             dets = [make_box(cx_a)]
             b_occluded = f in (10, 11, 12)
             if not b_occluded:
-                # Deliberately shuffle detection order every frame to stress ID assignment
+
                 if f % 2 == 1:
                     dets = [make_box(cx_b), make_box(cx_a)]
                 else:
@@ -114,7 +114,7 @@ class TestPhase1MultiActorTracker(unittest.TestCase):
 
             if b_occluded:
                 self.assertEqual(len(tracked), 1, f"Frame {f}: expected 1 visible actor during occlusion")
-                # Check that the visible box near cx_a keeps a_id (or recovers cleanly at f=11..12)
+
                 if f > 10:
                     self.assertEqual(
                         tracked[0].actor_id,
@@ -123,7 +123,7 @@ class TestPhase1MultiActorTracker(unittest.TestCase):
                     )
             else:
                 self.assertEqual(len(tracked), 2, f"Frame {f}: expected 2 tracked actors")
-                # Match each tracked output to ground truth by center proximity
+
                 centers = {tb.actor_id: 0.5 * (tb.bbox[0] + tb.bbox[2]) for tb in tracked}
                 self.assertIn(a_id, centers, f"Frame {f}: actor A id={a_id} lost, got {centers}")
                 self.assertIn(b_id, centers, f"Frame {f}: actor B id={b_id} lost, got {centers}")
@@ -146,16 +146,16 @@ class TestPhase1MultiActorTracker(unittest.TestCase):
         def b(cx, cy, sc=0.90):
             return [cx - bw * 0.5, cy - bh * 0.5, cx + bw * 0.5, cy + bh * 0.5, sc]
 
-        # 4 actors: two horizontal crossers (y=300), two vertical/diagonal movers (y=460)
+
         init_ids = None
         for f in range(14):
             positions = [
                 (200.0 + 35.0 * f, 300.0, 0.90),
-                (655.0 - 35.0 * f, 300.0, 0.28 if f in (6, 7) else 0.88),  # ByteTrack low-conf during partial occlusion
+                (655.0 - 35.0 * f, 300.0, 0.28 if f in (6, 7) else 0.88),
                 (300.0 + 25.0 * f, 480.0, 0.86),
                 (900.0 - 25.0 * f, 480.0, 0.86),
             ]
-            # Include a tiny top-right corner watermark that must be filtered out
+
             watermark = [1180.0, 20.0, 1250.0, 80.0, 0.99]
             dets = [b(*p) for p in positions] + [watermark]
             tracked = tracker.update(dets, w, h)
@@ -163,10 +163,10 @@ class TestPhase1MultiActorTracker(unittest.TestCase):
             if f == 0:
                 init_ids = [tb.actor_id for tb in sorted(tracked, key=lambda t: (round(t.bbox[1], -1), t.bbox[0]))]
             elif f == 13:
-                # Verify all 4 original IDs survived without spawning new IDs
+
                 self.assertEqual(sorted(tb.actor_id for tb in tracked), sorted(init_ids))
 
-        # Scene cut resets tracker cleanly back to ID 0
+
         cut_out = tracker.update([b(640.0, 360.0, 0.92)], w, h, is_cut=True)
         self.assertEqual(len(cut_out), 1)
         self.assertEqual(cut_out[0].actor_id, 0)
@@ -178,7 +178,7 @@ class TestPhase1MultiActorTracker(unittest.TestCase):
         def make_box(cx, cy=270.0):
             return [cx - box_w * 0.5, cy - box_h * 0.5, cx + box_w * 0.5, cy + box_h * 0.5, 0.90]
 
-        # Test occlusion starting BEFORE, AT, and AFTER exact overlap (frame 10)
+
         for occ_frames in ((8, 9, 10), (9, 10, 11), (11, 12, 13)):
             tracker = actor_tracker.MultiActorTracker(max_actors=4)
             a_id = b_id = None
@@ -197,7 +197,7 @@ class TestPhase1MultiActorTracker(unittest.TestCase):
                     self.assertLess(abs(centers[a_id] - cx_a), 25.0, f"occ={occ_frames}: swapped A")
                     self.assertLess(abs(centers[b_id] - cx_b), 25.0, f"occ={occ_frames}: swapped B")
 
-        # Single actor sudden direction reversal + 3-frame total dropout keeps original ID
+
         tracker_rev = actor_tracker.MultiActorTracker(max_actors=4)
         xs = [200, 225, 250, 275, 300, 275, 250, 225, None, None, None, 150, 125]
         first_id = None
@@ -222,7 +222,7 @@ class TestPhase1MultiActorTracker(unittest.TestCase):
         total = float(sum(cost[ri, ci] for ri, ci in zip(r, c)))
         self.assertAlmostEqual(total, 4.0, places=6)
 
-        # NaN / Inf cost matrix must never hang or crash
+
         r2, c2 = actor_tracker.linear_sum_assignment_np(np.array([[1.0, 2.0], [np.nan, np.inf]]))
         self.assertEqual(len(r2), 2)
 
@@ -230,7 +230,7 @@ class TestPhase1MultiActorTracker(unittest.TestCase):
         tracker = actor_tracker.MultiActorTracker(max_actors=4)
         out0 = tracker.update([[100.0, 100.0, 220.0, 380.0, 0.90]], 960, 540)
         self.assertEqual(len(out0), 1)
-        # NaN, Inf, and inverted boxes under already_filtered=True must be dropped cleanly
+
         out_bad = tracker.update(
             [
                 [float("nan"), 100.0, 220.0, 380.0, 0.90],
@@ -242,13 +242,13 @@ class TestPhase1MultiActorTracker(unittest.TestCase):
             already_filtered=True,
         )
         self.assertEqual(out_bad, [])
-        # Next valid frame still recovers track 0 cleanly without NaN corruption
+
         out_next = tracker.update([[108.0, 100.0, 228.0, 380.0, 0.90]], 960, 540)
         self.assertEqual(len(out_next), 1)
         self.assertEqual(out_next[0].actor_id, out0[0].actor_id)
         self.assertTrue(all(math.isfinite(v) for v in out_next[0].bbox))
 
-        # Mock rtmlib YOLOX (outputs.shape == (1, N, 5)) preserves low-conf score 0.24 for ByteTrack Stage 2
+
         class _FakeYolox:
             def preprocess(self, img):
                 return img, 0.5
@@ -304,7 +304,7 @@ class TestPhase1MocapV2Schema(unittest.TestCase):
         self.assertEqual(a0["root_translation"], [0.1, 0.0, -0.2])
         self.assertIn("leftUpperArm", a0["joint_rotations"])
         self.assertEqual(len(a0["foot_contact"]), 4)
-        # Legacy flat keys preserved for backward compatibility
+
         self.assertEqual(v2["frames"][0]["lua"], [-0.5, 0.1, 0.2])
 
     def test_validate_catches_invalid_mocap_v2(self):
@@ -321,8 +321,8 @@ class TestPhase1MocapV2Schema(unittest.TestCase):
                             "timestamp": 0.0,
                             "root_translation": [0.0, float("nan"), 0.0],
                             "joint_rotations": {"pelvis": [0.0, 0.0, 0.0, 5.0]},
-                            "keypoints_3d": [{"x": 0.0, "y": 0.0, "z": 0.0}],  # missing confidence
-                            "foot_contact": [1.5, 0.0, 0.0, 0.0],  # out of [0..1]
+                            "keypoints_3d": [{"x": 0.0, "y": 0.0, "z": 0.0}],
+                            "foot_contact": [1.5, 0.0, 0.0, 0.0],
                         }
                     ],
                 }
@@ -332,7 +332,7 @@ class TestPhase1MocapV2Schema(unittest.TestCase):
         self.assertFalse(ok)
         self.assertGreaterEqual(len(errs), 4)
 
-        # Actor-level invalid actor_id / fps / timestamp must also be rejected
+
         bad_actor_meta = {
             "schema_version": "mocap_v2",
             "frames": [
@@ -358,7 +358,7 @@ class TestPhase1MocapV2Schema(unittest.TestCase):
         self.assertGreaterEqual(len(errs_m), 3)
 
     def test_empty_frames_no_phantom_actor_continuous_root_and_legacy_source_not_smpl(self):
-        # 1) Empty RTMW3D & SMPL frames must NOT fabricate a phantom actor
+
         empty_rtm = {"fps": 12.0, "frames": [{"t": 0.0, "worldLandmarks": [], "landmarks": []}]}
         v2_empty_rtm = mocap_schema.normalize_to_mocap_v2(empty_rtm)
         self.assertEqual(v2_empty_rtm["frames"][0]["actors"], [])
@@ -369,7 +369,7 @@ class TestPhase1MocapV2Schema(unittest.TestCase):
         v2_empty_smpl = mocap_schema.normalize_to_mocap_v2(empty_smpl)
         self.assertEqual(v2_empty_smpl["frames"][0]["actors"], [])
 
-        # 2) estimate_root_translation_from_landmarks must be continuous (no 1m threshold teleport)
+
         wlm_a = [{"x": 0.0, "y": 0.0, "z": 0.0} for _ in range(33)]
         wlm_b = [{"x": 0.0, "y": 0.0, "z": 0.0} for _ in range(33)]
         l2d = [{"x": 0.25, "y": 0.5, "z": 0.0} for _ in range(33)]
@@ -381,12 +381,12 @@ class TestPhase1MocapV2Schema(unittest.TestCase):
         rb = mocap_schema.estimate_root_translation_from_landmarks(wlm_b, l2d)
         self.assertLess(abs(ra[0] - rb[0]), 0.01, f"Root X teleported: {ra} -> {rb}")
 
-        # 3) Upgraded legacy R15 last_mocap.json must NOT be misclassified as SMPL by studio_bridge.js
+
         legacy = {"scene": "x", "frames": [{"frame": 1, "t": 0.0, "root": [0, 0, 0], "lua": [0.5, 0.0, 0.0]}]}
         v2_leg = mocap_schema.normalize_to_mocap_v2(legacy)
         self.assertEqual(v2_leg["frames"][0]["actors"][0]["source"], "r15_legacy")
         js_code = (
-            "import { isSmplRawFrame, assignSlotsFromBackendIds } from './studio_bridge.js';\n"
+            "import { isSmplRawFrame, assignSlotsFromBackendIds } from './frontend/solvers/studio_bridge.js';\n"
             "const fr = JSON.parse(process.argv[1]);\n"
             "const tracks = [0,1,2,3].map(s => ({ slot: s, x: 0.5, y: 0.5, h: 0.5, used: false, misses: 0, backendActorId: null }));\n"
             "const s0 = assignSlotsFromBackendIds([{ actor_id: 0 }, { actor_id: 1 }], tracks, 4, true);\n"
@@ -424,7 +424,7 @@ class TestPhase1SMPLEngine(unittest.TestCase):
         self.assertTrue(status["import_supported"])
         self.assertEqual(status["fallback_mode"], "local_rtmw3d")
 
-        # Build GVHMR-style .npz (body_pose 69 + global_orient 3 + transl + static_conf_logits + joints3d)
+
         T = 8
         buf = io.BytesIO()
         body_pose = np.zeros((T, 69), dtype=np.float32)
@@ -448,7 +448,7 @@ class TestPhase1SMPLEngine(unittest.TestCase):
         self.assertTrue(all(0.85 < c <= 1.0 for c in a0["foot_contact"]))
 
     def test_injected_gvhmr_adapter_and_unavailable_fallback(self):
-        # 1) Injectable GVHMR runner produces valid mocap_v2 from video bytes
+
         def _fake_gvhmr_runner(_video_path, fps=24.0, out_dir=None):
             t_n = 5
             return {
@@ -467,7 +467,7 @@ class TestPhase1SMPLEngine(unittest.TestCase):
         ok, errs = mocap_schema.validate_mocap_v2(res)
         self.assertTrue(ok, f"GVHMR adapter output failed mocap_v2 validation: {errs}")
 
-        # 2) Unavailable backend returns graceful fallback signal without crashing
+
         class _OffAdapter(smpl_engine.BaseSMPLAdapter):
             name = "off"
             def is_available(self):
@@ -479,7 +479,7 @@ class TestPhase1SMPLEngine(unittest.TestCase):
         self.assertTrue(fb["fallback"])
         self.assertEqual(fb["fallback_mode"], "local_rtmw3d")
 
-        # 3) Nested GVHMR dict (smpl_params_global) + torch-like tensor objects pack cleanly
+
         class _FakeTensor:
             def __init__(self, arr):
                 self._arr = np.asarray(arr, dtype=np.float32)
@@ -521,7 +521,7 @@ class TestPhase1LocalRTMW3DDepthAndLock(unittest.TestCase):
         eng = depth_fusion.DepthAnythingV2Engine(Path("missing.onnx"), use_dml=False, crop_depth=False)
         self.assertFalse(eng.experimental_depth_fusion)
         eng.ready = True
-        # Depth map: left half much closer (0.9) than right half (0.2)
+
         dmap = np.zeros((100, 200), dtype=np.float32)
         dmap[:, :100] = 0.9
         dmap[:, 100:] = 0.2
@@ -530,7 +530,7 @@ class TestPhase1LocalRTMW3DDepthAndLock(unittest.TestCase):
         def _actor_at(nx_shift, wrist_z_rel):
             wlm = [{"x": 0.0, "y": 0.0, "z": 0.0, "visibility": 0.95} for _ in range(33)]
             l2d = [{"x": nx_shift, "y": 0.5, "z": 0.0, "visibility": 0.95} for _ in range(33)]
-            # Shoulders & hips at z=0, foreshortened elbow/wrist with deliberate positive Z (+0.22)
+
             for idx, (x, y, z) in {
                 11: (0.18, -0.50, 0.0), 12: (-0.18, -0.50, 0.0),
                 13: (0.19, -0.45, wrist_z_rel * 0.5), 15: (0.20, -0.40, wrist_z_rel),
@@ -550,10 +550,10 @@ class TestPhase1LocalRTMW3DDepthAndLock(unittest.TestCase):
         self.assertEqual(eng.last_depth_stats["mode"], "actor_z_sep_only")
         for fr in out:
             a0, a1 = fr["worldLandmarks"][0], fr["worldLandmarks"][1]
-            # Relative internal arm Z signs MUST be preserved exactly (not flipped by depth map!)
+
             self.assertAlmostEqual(a0[15]["z"] - a0[11]["z"], +0.22, places=3)
             self.assertAlmostEqual(a1[15]["z"] - a1[11]["z"], -0.22, places=3)
-            # Auxiliary inter-actor separation must separate closer actor 0 (-Z) from farther actor 1 (+Z)
+
             self.assertIn("actor_z_sep", fr)
             self.assertLess(fr["actor_z_sep"][0], fr["actor_z_sep"][1])
             self.assertGreater(abs(fr["actor_z_sep"][1] - fr["actor_z_sep"][0]), 0.15)
@@ -614,16 +614,16 @@ class TestPhase1LocalRTMW3DDepthAndLock(unittest.TestCase):
         w_list, l_list, _ = server.run_rtmw3d_on_bgr(det_mock, pose_mock, img, max_actors=1)
         self.assertEqual(len(w_list), 1)
         w0 = w_list[0]
-        # Low-confidence foot (0.22) MUST preserve both confidence and non-zero Z (not dropped at 0.34 cutoff!)
+
         self.assertAlmostEqual(w0[31]["confidence"], 0.22, places=2)
         self.assertAlmostEqual(w0[31]["z"], -0.12, places=2)
         self.assertAlmostEqual(w0[29]["confidence"], 0.22, places=2)
         self.assertAlmostEqual(w0[29]["z"], 0.06, places=2)
-        # Hands mapped from COCO-133 preserve confidence & Z
+
         for h_slot in (17, 18, 19, 20, 21, 22):
             self.assertGreater(w0[h_slot]["confidence"], 0.8)
 
-        # End-to-end analyze_media_bytes emits valid mocap_v2 with joint_rotations=None for Local RTMW3D
+
         ok, png_buf = cv2.imencode(".png", img)
         self.assertTrue(ok)
         with tempfile.TemporaryDirectory() as td:
@@ -649,7 +649,7 @@ class TestPhase1LocalRTMW3DDepthAndLock(unittest.TestCase):
                 self.assertEqual(len(actor0["keypoints_3d"]), 33)
                 self.assertAlmostEqual(actor0["keypoints_3d"][31]["confidence"], 0.22, places=2)
 
-                # Cinema SMPL mode on image without CUDA/GVHMR must fallback cleanly without crash
+
                 orig_engine = server.DEFAULT_SMPL_ENGINE
                 class _OffAdapter(smpl_engine.BaseSMPLAdapter):
                     name = "off"
@@ -668,7 +668,7 @@ class TestPhase1LocalRTMW3DDepthAndLock(unittest.TestCase):
                 finally:
                     server.DEFAULT_SMPL_ENGINE = orig_engine
 
-                # Cross-language verification: studio_bridge.js isSmplRawFrame classifies Python outputs accurately
+
                 buf_npz = io.BytesIO()
                 np.savez(
                     buf_npz,
@@ -680,7 +680,7 @@ class TestPhase1LocalRTMW3DDepthAndLock(unittest.TestCase):
                 )
                 smpl_doc = smpl_engine.DEFAULT_SMPL_ENGINE.import_smpl_bytes("clip.npz", buf_npz.getvalue())
                 js_probe = (
-                    "import { isSmplRawFrame } from './studio_bridge.js';\n"
+                    "import { isSmplRawFrame } from './frontend/solvers/studio_bridge.js';\n"
                     "const [localFr, smplFr] = JSON.parse(process.argv[1]);\n"
                     "process.stdout.write(JSON.stringify({ localIsSmpl: isSmplRawFrame(localFr), smplIsSmpl: isSmplRawFrame(smplFr) }));\n"
                 )
@@ -707,7 +707,7 @@ class TestPhase1LocalRTMW3DDepthAndLock(unittest.TestCase):
         t_srv.start()
         orig_latest = server.LATEST_MOCAP
         try:
-            # 1) /api/health exposes mocap_v2 schema, experimental_depth_fusion_default=False, and smpl status
+
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5) as r:
                 health = json.loads(r.read().decode("utf-8"))
             self.assertTrue(health["ok"])
@@ -716,7 +716,7 @@ class TestPhase1LocalRTMW3DDepthAndLock(unittest.TestCase):
             self.assertIn("smpl", health)
             self.assertTrue(health["smpl"]["import_supported"])
 
-            # 2) POST /api/import_smpl returns valid mocap_v2
+
             buf = io.BytesIO()
             np.savez(
                 buf,
@@ -738,7 +738,7 @@ class TestPhase1LocalRTMW3DDepthAndLock(unittest.TestCase):
             ok_v2, errs = mocap_schema.validate_mocap_v2(imp)
             self.assertTrue(ok_v2, f"/api/import_smpl failed mocap_v2 validation: {errs}")
 
-            # 3) /api/latest_mocap?format=mocap_v2 upgrades legacy 11-joint payload cleanly
+
             server.LATEST_MOCAP = {
                 "scene": "legacy_http",
                 "frames": [{"frame": 1, "t": 0.0, "root": [0.0, 0.0, 0.0], "lua": [0.1, 0.2, 0.3]}],
@@ -754,8 +754,8 @@ class TestPhase1LocalRTMW3DDepthAndLock(unittest.TestCase):
             httpd.server_close()
 
     def test_multi_actor_partial_occlusion_no_filter_bleed_and_single_tracker_step_on_fast_track_miss(self):
-        import motion_filters
-        import rsi_engine
+        from backend.motion import motion_filters
+        from backend.motion import rsi_engine
 
         def _mk_wlm(x_off):
             return [{"x": x_off, "y": 0.0, "z": 0.0, "visibility": 0.95, "confidence": 0.95} for _ in range(33)]
@@ -790,7 +790,7 @@ class TestPhase1LocalRTMW3DDepthAndLock(unittest.TestCase):
         self.assertEqual(healed, 0)
         self.assertAlmostEqual(desp[3]["worldLandmarks"][0][11]["x"], +2.0, places=3)
 
-        # Verify fast_track=True cached-box miss never double-updates MultiActorTracker on a single frame
+
         kp3d, sc_ok, kp2d = _make_coco133_mock_person(320.0, 200.0)
         sc_bad = np.full((133,), 0.05, dtype=np.float32)
         pose_calls = [0]

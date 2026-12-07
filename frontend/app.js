@@ -5,8 +5,8 @@ import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { humanizeActorArms } from './arm_humanize.js';
-import { JOINT_KEYS, computeScapulaFollow } from './rig_solver.js';
+import { humanizeActorArms } from './solvers/arm_humanize.js';
+import { JOINT_KEYS, computeScapulaFollow } from './solvers/rig_solver.js';
 import {
   getOneEuroParams,
   attachRigHierarchy19,
@@ -19,9 +19,9 @@ import {
   exportBlenderScript,
   exportRobloxLua,
   formatSmplHealthStatus,
-} from './studio_bridge.js';
-// MediaPipe (pose trên trình duyệt) tải lúc cần: mất mạng thì chỉ phần này lỗi,
-// còn studio (Three.js đã đóng gói sẵn trong vendor/) và quét GPU trên server vẫn chạy.
+} from './solvers/studio_bridge.js';
+
+
 let mediaPipeVisionPromise = null;
 function loadMediaPipeVision() {
   if (!mediaPipeVisionPromise) {
@@ -31,9 +31,9 @@ function loadMediaPipeVision() {
   return mediaPipeVisionPromise;
 }
 
-// ============================================================
-// DOM REFERENCES
-// ============================================================
+
+
+
 const el = {
   aiDot: document.getElementById('aiDot'),
   aiStatusText: document.getElementById('aiStatusText'),
@@ -92,7 +92,7 @@ const el = {
   mTorso: document.getElementById('mTorso'),
   mArms: document.getElementById('mArms'),
   mCam: document.getElementById('mCam'),
-  // Post-Processing Keyframe Studio
+
   btnAuditFrames: document.getElementById('btnAuditFrames'),
   btnExportPostPkg: document.getElementById('btnExportPostPkg'),
   btnGeminiVisionLearn: document.getElementById('btnGeminiVisionLearn'),
@@ -116,7 +116,7 @@ const el = {
   btnPpStraightLegs: document.getElementById('btnPpStraightLegs'),
   btnPpUndo: document.getElementById('btnPpUndo'),
   ppFlagList: document.getElementById('ppFlagList'),
-  // Interactive Keyframe Timeline & Live Joint Editor
+
   btnKfPrev: document.getElementById('btnKfPrev'),
   btnKfNext: document.getElementById('btnKfNext'),
   kfScrubber: document.getElementById('kfScrubber'),
@@ -158,16 +158,16 @@ const MAX_SLOTS = 4;
 const ACTOR_COLORS = ['#34D399', '#F59E0B', '#60A5FA', '#F472B6'];
 const ACTOR_SHIRT_HEX = [0xC82B22, 0x1B4332, 0x2563EB, 0x9A5B13];
 
-// ============================================================
-// GLOBAL STATE
-// ============================================================
+
+
+
 let poseLandmarker = null;
 let isCapturing = false;
 let capturedFrames = [];
 let lastVideoTime = -1;
 let currentVideoName = 'scene_01';
 let currentMediaFile = null;
-let currentMediaKind = 'video'; // 'video' | 'gif' | 'image'
+let currentMediaKind = 'video';
 let rtmPlaybackSeq = [];
 let isPlayingRtm = false;
 let isScanningRtm = false;
@@ -208,17 +208,17 @@ const moodColors = {
   keyLight: new THREE.Color(0xFFF7EB),
 };
 
-// ============================================================
-// THREE.JS LIVE 3D MULTI-ACTOR & 3D SCENE STAGE
-// ============================================================
+
+
+
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xF5F2EB);
 
 const camera = new THREE.PerspectiveCamera(35, 16 / 9, 0.1, 100);
 camera.position.set(1.35, 2.05, 4.35);
 
-// Xin card mạnh. Trên Windows, Chrome/Edge thường bỏ qua yêu cầu này và dùng card Windows gán cho trình duyệt,
-// nên bên dưới còn kiểm tra card thật và cảnh báo nếu là card tích hợp.
+
+
 const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
@@ -229,7 +229,7 @@ el.threeContainer.appendChild(renderer.domElement);
 function describeRenderGpu(gl) {
   const dbg = gl.getExtension('WEBGL_debug_renderer_info');
   const raw = String(gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || '');
-  // "ANGLE (Intel, Intel(R) UHD Graphics (0x00009BC4) Direct3D11 vs_5_0 ps_5_0, D3D11)" -> "Intel(R) UHD Graphics"
+
   let name = raw;
   const angle = raw.match(/^ANGLE \((.*)\)$/);
   if (angle) {
@@ -304,7 +304,7 @@ function applyStudioTheme(dark) {
     el.btnThemeToggle.textContent = isDarkTheme ? 'Tối' : 'Sáng';
   }
   if (!loadedSceneSet) {
-    // Nền xám trung tính như viewport Blender.
+
     scene.background = new THREE.Color(isDarkTheme ? 0x393939 : 0xD8D8D8);
     floor.material.color = new THREE.Color(isDarkTheme ? 0x333333 : 0xCFCFCF);
   }
@@ -326,13 +326,13 @@ if (el.btnThemeToggle) {
   el.btnThemeToggle.addEventListener('click', () => applyStudioTheme(!isDarkTheme));
 }
 
-// Container for AI-imagined 3D Environment Props (scene_set.json)
+
 const sceneSetGroup = new THREE.Group();
 scene.add(sceneSetGroup);
 
-// ============================================================
-// ROBLOX R15 RIG FACTORY (SUPPORTS UP TO 4 SIMULTANEOUS ACTORS)
-// ============================================================
+
+
+
 const boneOverlayMeshes = [];
 
 function makeRobloxLimb(w, h, d, color, offsetY = 0, radius = 0.045) {
@@ -428,7 +428,7 @@ function createR15Actor(slotIndex) {
   head.add(mHead); placeholderMeshes.push(mHead); addBoneVisual(head, 0.44, 1, 0xCBD5E1);
   upperTorso.add(head);
 
-  // Character LEFT = +X, Character RIGHT = -X (when facing +Z camera)
+
   const leftUpperArm = new THREE.Group();
   leftUpperArm.position.set(0.42, 0.46, 0);
   const mLUA = makeRobloxLimb(0.40, 0.42, 0.41, COL_SKIN, -0.20, 0.045);
@@ -536,9 +536,9 @@ new ResizeObserver(resizeThree).observe(el.threeContainer);
 window.addEventListener('resize', resizeThree);
 resizeThree();
 
-// ============================================================
-// MEDIAPIPE MULTI-PERSON POSE LANDMARKER HEAVY (UP TO 4 ACTORS)
-// ============================================================
+
+
+
 let visionFileset = null;
 async function initPoseAI(maxPoses = 4) {
   try {
@@ -614,9 +614,9 @@ async function pollServerGpuHealth() {
 }
 pollServerGpuHealth();
 
-// ============================================================
-// 3D MATH HELPERS & SCENE MOOD SAMPLER (SOLVER DELEGATED TO studio_bridge.js / rig_solver.js)
-// ============================================================
+
+
+
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const lerp = (a, b, t) => a + (b - a) * t;
 const rad2deg = (r) => Math.round((r * 180) / Math.PI);
@@ -644,7 +644,7 @@ function quatDownWithFace(dirLocal, frontHint) {
   return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(xAxis, up, zAxis));
 }
 
-// Auto-sample dominant environment lighting colors from video frame
+
 function sampleSceneMoodFromVideo(nowSec) {
   if (!el.chkAutoMood.checked || loadedSceneSet || nowSec - lastMoodSampleTime < 0.5) return;
   lastMoodSampleTime = nowSec;
@@ -663,7 +663,7 @@ function sampleSceneMoodFromVideo(nowSec) {
     };
     const topCol = avgBand(0, 5);
     const botCol = avgBand(13, 18);
-    // Keep colors soft & pleasant (blend movie color with active dark/light studio base)
+
     moodColors.sky.setHex(isDarkTheme ? 0x1A1917 : 0xF5F2EB).lerp(topCol, isDarkTheme ? 0.25 : 0.42);
     moodColors.floor.setHex(isDarkTheme ? 0x22201D : 0xEDE8DF).lerp(botCol, isDarkTheme ? 0.22 : 0.38);
     moodColors.keyLight.setHex(0xFFF7EB).lerp(topCol, 0.28);
@@ -788,7 +788,7 @@ function processMultiPoseResult(result, opts = {}) {
 
   const { solvedMeta, actorSnapshots, avgConf } = solved;
 
-  // Enforce clean R15 arm-span clearance (2.15m X) + 3D stage depth separation (Z) for monocular keypoints
+
   if (!isSmpl && solvedMeta.length > 1) {
     const minSep = 2.15;
     const ordered = [...solvedMeta].sort((a, b) => actors[a.slot].pose.rootPos[0] - actors[b.slot].pose.rootPos[0]);
@@ -823,7 +823,7 @@ function processMultiPoseResult(result, opts = {}) {
     }
   }
 
-  // Group Framing for Auto-Camera across ALL visible actors in 3D space
+
   let gMinX = 1, gMaxX = 0, gMinY = 1, gMaxY = 0;
   let sumX = 0, sumZ = 0;
   for (const m of solvedMeta) {
@@ -896,7 +896,7 @@ function processMultiPoseResult(result, opts = {}) {
     camera.updateProjectionMatrix();
   }
 
-  // Telemetry & Multi-Skeleton Overlay
+
   const a0 = actors[solvedMeta[0].slot] || actors[0];
   el.mShotType.textContent = smoothedCam.shotType;
   el.mFocal.textContent = `${Math.round(smoothedCam.focal)}mm`;
@@ -1008,9 +1008,9 @@ function drawMultiOverlay(solvedMeta) {
   }
 }
 
-// ============================================================
-// AI-IMAGINED 3D SCENE ENVIRONMENT BUILDER (scene_set.json)
-// ============================================================
+
+
+
 function renderSceneSet(setData) {
   while (sceneSetGroup.children.length) {
     sceneSetGroup.remove(sceneSetGroup.children[0]);
@@ -1076,9 +1076,9 @@ async function loadSceneSetFromServer(notify = false) {
 loadSceneSetFromServer(false);
 el.btnReloadSceneSet.addEventListener('click', () => loadSceneSetFromServer(true));
 
-// ============================================================
-// DIAGNOSTIC SNAPSHOTTER & ROBLOX BRIDGE SYNC
-// ============================================================
+
+
+
 function loadImgPromise(src) {
   return new Promise((resolve) => {
     const img = new Image();
@@ -1170,9 +1170,9 @@ async function captureSideBySideSnapshot(tSec, previewUrl = null, solvedMeta = n
         g.font = '12px monospace';
         g.fillText(label, dx + 14, dy + 23);
       };
-      // Hàng trên: [Video 2D] [3D Chính diện] [3D Bên phải +X]
+
       renderView([cx + distSide, cy + 1.35, cz], [cx, cy + 1.05, cz], 960, 0, '3D Ben phai (+X)');
-      // Hàng dưới: [3D Bên trái -X] [3D Từ trên +Y] [3D Góc thấp/dưới]
+
       renderView([cx - distSide, cy + 1.35, cz], [cx, cy + 1.05, cz], 0, 270, '3D Ben trai (-X)');
       renderView([cx, cy + distTop, cz + 0.12], [cx, cy + 1.0, cz], 480, 270, '3D Tu tren (+Y)');
       renderView([cx, cy + 0.22, cz + distLow], [cx, cy + 1.35, cz], 960, 270, '3D Goc thap (duoi)');
@@ -1249,9 +1249,9 @@ async function syncToRobloxBridge() {
   } catch {}
 }
 
-// ============================================================
-// MAIN RENDER & 60 FPS FRAME-LOCKED SLERP PLAYBACK LOOP
-// ============================================================
+
+
+
 const tmpQ = new THREE.Quaternion();
 
 function renderInterpolatedRtmFrame(tSec) {
@@ -1270,11 +1270,11 @@ function renderInterpolatedRtmFrame(tSec) {
   }
 
   const gap = f1 ? (f1.t - f0.t) : 99;
-  // 12 fps samples are ~0.08s apart. Blending those gaps made a low-frame video look fluid.
+
   const canBlend = Boolean(f1 && !f1.cut && gap > 0.001 && gap <= 0.05 && tSec >= f0.t);
   const u = canBlend ? clamp((tSec - f0.t) / gap, 0, 1) : 0;
 
-  // Apply exact interpolated Quaternions & 3D positions to all active actors (zero double-smoothing lag!)
+
   const aMap0 = new Map((f0.actors || []).map((a) => [a.id, a]));
   const aMap1 = canBlend ? new Map((f1.actors || []).map((a) => [a.id, a])) : new Map();
 
@@ -1359,7 +1359,7 @@ function animateLoop() {
         isPlayingRtm = false;
       }
     } else if (currentMediaKind === 'video' && el.refVideo.readyState >= 2) {
-      // Frame-locked 1:1 to exact video timeline (works during play AND manual scrubbing!)
+
       const vt = el.refVideo.currentTime;
       if (!el.refVideo.paused || Math.abs(vt - lastVideoScrubT) > 0.004) {
         lastVideoScrubT = vt;
@@ -1424,9 +1424,9 @@ el.threeContainer?.addEventListener('pointerdown', markSceneDirty, { passive: tr
 el.threeContainer?.addEventListener('wheel', markSceneDirty, { passive: true });
 animateLoop();
 
-// ============================================================
-// REAL ROBLOX ASSET LOADER (CLONED TO ALL 4 ACTOR SLOTS!)
-// ============================================================
+
+
+
 function matchRobloxPartToPivot(rig, rawName) {
   const n = (rawName || '').toLowerCase();
   if (n.includes('lowertorso')) return rig.lowerTorso;
@@ -1565,7 +1565,7 @@ function attachRealAssetToAllActors(sourceObj, flipFront = false) {
 }
 
 const VIDEO_STYLE_LABELS = { REAL_LIFE: 'Người thật', ANIME_2D: 'Anime 2D', CG_3D: '3D CG' };
-// Nhớ kiểu video người dùng chọn cho lần mở sau.
+
 if (el.selVideoStyle) {
   try {
     const saved = localStorage.getItem('mocap_video_style');
@@ -1575,7 +1575,7 @@ if (el.selVideoStyle) {
     try { localStorage.setItem('mocap_video_style', el.selVideoStyle.value); } catch {}
   });
 }
-// Gửi nguyên file video lên server (không base64): nhẹ RAM hơn nhiều với video dài.
+
 async function startAnalyzeJob(file, opts) {
   const qs = new URLSearchParams({ filename: file.name });
   for (const [k, v] of Object.entries(opts)) qs.set(k, String(v));
@@ -1645,9 +1645,9 @@ el.assetInput.addEventListener('change', async (e) => {
   } catch { el.logLine.textContent = 'Lỗi nạp Asset Roblox.'; }
 });
 
-// ============================================================
-// UNIVERSAL MEDIA CONTROLS (VIDEO + ANIMATED GIF + STATIC ANIME IMAGE)
-// ============================================================
+
+
+
 function loadVideoFile(file) {
   if (!file) return;
   currentMediaFile = file;
@@ -1773,7 +1773,7 @@ async function runRtmw3dServerScan() {
       return;
     }
 
-    // Live poll progress from RTX 3050 GPU thread every 250ms!
+
     let data = null;
     while (true) {
       await new Promise((r) => setTimeout(r, 250));
@@ -2081,9 +2081,9 @@ function downloadText(filename, text) {
   URL.revokeObjectURL(a.href);
 }
 
-// ============================================================
-// BLENDER 5.3 MULTI-ACTOR + AI 3D SCENE SET GENERATOR
-// ============================================================
+
+
+
 function generateBlenderPythonScript() {
   const payload = buildCompactPayload();
   return exportBlenderScript(payload, {
@@ -2126,9 +2126,9 @@ el.btnExportRoblox.addEventListener('click', async () => {
   downloadText(`Roblox_R15_${currentVideoName}.lua`, luaScript);
 });
 
-// ============================================================
-// 03 · POST-PROCESSING KEYFRAME STUDIO (FRONT/BACK FLIP, SMOOTH, AI REVIEW)
-// ============================================================
+
+
+
 let ppUndoStack = [];
 let lastAuditFlags = [];
 
@@ -2194,7 +2194,7 @@ function flipArmFrontBack(actorSnap, frameObj, side, forceFront) {
     const newQU = quatDownWithFace(dirU, new THREE.Vector3(0, 0, 1));
     syncActorJointFromQuat(frameObj, actorSnap, upKey, newQU);
 
-    // Keep forearm bending naturally (prevent backward elbow break after Z-flip)
+
     const dirL = DOWN_VEC.clone().applyQuaternion(qL).normalize();
     if (forceFront && dirL.z < 0) dirL.z = Math.abs(dirL.z);
     if (!forceFront && dirL.z > 0) dirL.z = -Math.abs(dirL.z);
@@ -2246,8 +2246,8 @@ function postScanStabilizeAllActors() {
     for (const a of (fr.actors || [])) actorIds.add(a.id);
   }
   for (const aid of actorIds) {
-    // Pass 1 skipped: rig_solver.js already solves arm poles; manual human_arms button remains in Post-process tab.
-    // Pass 2: 2-round Quaternion SLERP Despiker (kills 55-120 deg 1-frame snaps)
+
+
     for (let pass = 0; pass < 2; pass++) {
       for (let i = 1; i < capturedFrames.length - 1; i++) {
         const fP = capturedFrames[i - 1], fC = capturedFrames[i], fN = capturedFrames[i + 1];
@@ -2270,7 +2270,7 @@ function postScanStabilizeAllActors() {
         }
       }
     }
-    // Pass 3: Gentle 3-tap SLERP polish on arm joints to remove micro-jitter
+
     const snapCopy = capturedFrames.map((fr) => {
       const a = (fr.actors || []).find((x) => x.id === aid);
       if (!a?.quats) return null;
@@ -2367,7 +2367,7 @@ async function applyPostProcessAction(actionType, actorIdxOverride = null, tStar
     const allKeys = ['lowerTorso', 'upperTorso', 'head', ...limbKeys];
     const getA = (idx) => (capturedFrames[idx]?.actors || []).find((a) => a.id === actorId);
 
-    // Pass 1: 2-round Despiker — removes impossible 1-frame mocap snaps (>52-72°) while keeping real dance beats
+
     for (let pass = 0; pass < 2; pass++) {
       for (let n = 1; n < idxs.length - 1; n++) {
         const fPrev = capturedFrames[idxs[n - 1]], fCur = capturedFrames[idxs[n]], fNext = capturedFrames[idxs[n + 1]];
@@ -2390,7 +2390,7 @@ async function applyPostProcessAction(actionType, actorIdxOverride = null, tStar
       }
     }
 
-    // Pass 2: Zero-phase Gaussian SLERP [0.22, 0.56, 0.22] on all joints + hip rootPos stabilization
+
     const snapQ = idxs.map((fi) => {
       const a = getA(fi);
       const qMap = {};
@@ -2419,7 +2419,7 @@ async function applyPostProcessAction(actionType, actorIdxOverride = null, tStar
       }
     }
 
-    // Pass 3: Subtle torso/head follow-through pass so upper body glides naturally
+
     const torsoKeys = ['lowerTorso', 'upperTorso', 'head'];
     const snapT = idxs.map((fi) => {
       const a = getA(fi);
@@ -2969,7 +2969,7 @@ el.btnApplyAiFixes?.addEventListener('click', async () => {
   }
 });
 
-// Auto-restore last scanned mocap from server on page reload (supports both 19-joint mocap_v2 and legacy 11-joint!)
+
 async function restoreLatestMocapFromServer() {
   try {
     const res = await fetch('/api/latest_mocap');
@@ -2999,9 +2999,9 @@ async function restoreLatestMocapFromServer() {
     el.logLine.textContent = `Đã khôi phục cảnh "${currentVideoName}" (${capturedFrames.length} frames, ${maxDetectedActors} người) — đang phát lại 3D!`;
   } catch {}
 }
-// =========================================================================
-// INTERACTIVE KEYFRAME TIMELINE & LIVE JOINT EDITOR
-// =========================================================================
+
+
+
 let kfCurrentIdx = 0;
 let timelinePlayheadSec = null;
 let copiedActorPose = null;
@@ -3154,12 +3154,12 @@ el.btnKfBlendRange?.addEventListener('click', () => {
     const fObj = capturedFrames[fi];
     const aObj = (fObj.actors || []).find((x) => x.id === actorId);
     if (!aObj) continue;
-    // Smooth tent weight peaking at current frame (1.0) and tapering to 0.0 at edges
+
     let w = 1.0;
     if (fi < midIdx && midIdx > iStart) w = (fi - iStart) / (midIdx - iStart);
     else if (fi > midIdx && iEnd > midIdx) w = (iEnd - fi) / (iEnd - midIdx);
     w = Math.max(0, Math.min(1, w));
-    w = w * w * (3 - 2 * w); // smoothstep ease
+    w = w * w * (3 - 2 * w);
 
     if (jKey === 'rootPos' && targetPos && aObj.pose?.rootPos) {
       for (let c = 0; c < 3; c++) {
@@ -3213,9 +3213,9 @@ el.btnKfNaturalAll?.addEventListener('click', () => {
   applyPostProcessAction('natural_motion', actorId, t0, t1);
 });
 
-// =========================================================================
-// BLENDER-STYLE 3D TRANSFORM GIZMO & DIRECT LIMB CLICKING
-// =========================================================================
+
+
+
 const gizmo = new TransformControls(camera, renderer.domElement);
 gizmo.setMode('rotate');
 gizmo.setSpace('local');
@@ -3300,7 +3300,7 @@ el.chkGizmo3d?.addEventListener('change', () => {
 el.kfJointSel?.addEventListener('change', updateGizmoAttachment);
 el.ppActorSel?.addEventListener('change', updateGizmoAttachment);
 
-// Click directly on any limb mesh in the 3D viewport to select & attach Gizmo
+
 const limbRaycaster = new THREE.Raycaster();
 const limbPointer = new THREE.Vector2();
 let ptrDownXY = null;
@@ -3312,7 +3312,7 @@ renderer.domElement.addEventListener('pointerdown', (ev) => {
 renderer.domElement.addEventListener('pointerup', (ev) => {
   if (!el.chkGizmo3d?.checked || gizmo.dragging || capturedFrames.length === 0 || !ptrDownXY) return;
   const dist = Math.hypot(ev.clientX - ptrDownXY.x, ev.clientY - ptrDownXY.y);
-  if (dist > 5) return; // was an orbit drag, not a click
+  if (dist > 5) return;
 
   const rect = renderer.domElement.getBoundingClientRect();
   limbPointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
@@ -3434,7 +3434,7 @@ window.addEventListener('keydown', (ev) => {
   }
 });
 
-// Blender Left Floating Toolbar inside 3D Viewport + Canvas Dope Sheet Timeline
+
 const userMarkedKeys = new Set();
 
 function setBlenderToolActive(mode) {
@@ -3483,7 +3483,7 @@ el.btnToolRotate?.addEventListener('click', () => {
 el.btnToolReset?.addEventListener('click', () => el.btnKfResetJoint?.click());
 el.btnToolUndo?.addEventListener('click', () => el.btnPpUndo?.click());
 
-// Auto-mark keyframe whenever user drags gizmo or sliders
+
 gizmo.addEventListener('objectChange', () => {
   if (gizmo.dragging && capturedFrames.length > 0) userMarkedKeys.add(kfCurrentIdx);
 });
@@ -3667,7 +3667,7 @@ el.trimStart?.addEventListener('input', refreshScanFpsHint);
 el.trimEnd?.addEventListener('input', refreshScanFpsHint);
 refreshScanFpsHint();
 
-// Transport buttons
+
 el.btnKfFirst?.addEventListener('click', () => jumpToKfFrame(0));
 el.btnKfLast?.addEventListener('click', () => jumpToKfFrame(Math.max(0, capturedFrames.length - 1)));
 el.btnKfPlayToggle?.addEventListener('click', () => el.btnPlayPause?.click());
@@ -3736,7 +3736,7 @@ async function reportRsiUserFix(delta) {
 document.querySelectorAll('.insp-tab').forEach((btn) => {
   btn.addEventListener('click', () => {
     const targetId = btn.dataset.tab;
-    // Tab trên thanh trên cùng và dải icon bên bảng thuộc tính cùng sáng theo data-tab.
+
     document.querySelectorAll('.insp-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === targetId));
     document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === targetId));
   });

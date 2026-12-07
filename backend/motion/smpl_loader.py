@@ -21,7 +21,7 @@ from typing import Any, Sequence
 
 import numpy as np
 
-from motion_filters import (
+from backend.motion.motion_filters import (
     apply_bidirectional_one_euro,
     apply_two_bone_foot_lock,
     filter_positions_1e,
@@ -142,7 +142,7 @@ def get_smpl_capabilities(force_refresh: bool = False) -> dict[str, Any]:
 
     has_cuda = False
     try:
-        import torch  # type: ignore
+        import torch
 
         has_cuda = bool(torch.cuda.is_available())
     except Exception as exc:
@@ -189,9 +189,9 @@ def get_smpl_capabilities(force_refresh: bool = False) -> dict[str, Any]:
     return dict(caps)
 
 
-# ---------------------------------------------------------------------------
-# Rotation conversion helpers -> normalized unit quaternion [x, y, z, w]
-# ---------------------------------------------------------------------------
+
+
+
 
 def axis_angle_to_quat(rotvec: Sequence[float]) -> list[float]:
     if rotvec is None or len(rotvec) != 3:
@@ -418,9 +418,9 @@ def _normalize_keypoints_3d_seq(raw: Any, t_len: int, conf_raw: Any = None) -> l
     return out
 
 
-# ---------------------------------------------------------------------------
-# Pose tensor decoding (axis-angle, 3x3 rotmat, or quat) -> per-frame 24 joints
-# ---------------------------------------------------------------------------
+
+
+
 
 def _decode_single_global_orient(arr: np.ndarray, t_idx: int) -> list[float]:
     if arr.ndim == 1:
@@ -461,7 +461,7 @@ def _decode_pose_sequence(
     if arr.size == 0:
         return []
 
-    # Promote single-frame arrays to batch dimension T=1
+
     if arr.ndim == 1:
         arr = arr[None, :]
     elif arr.ndim == 2 and arr.shape[0] in (21, 22, 23, 24) and arr.shape[1] in (3, 4, 9):
@@ -473,7 +473,7 @@ def _decode_pose_sequence(
     if t_len <= 0:
         return []
 
-    # Reshape flat (T, D) into (T, J, K)
+
     if arr.ndim == 2:
         d = int(arr.shape[1])
         if d in (72, 69, 66, 63):
@@ -489,7 +489,7 @@ def _decode_pose_sequence(
     if n_joints < 1:
         raise ValueError(f"Số khớp SMPL không hợp lệ: {arr.shape}")
 
-    # 24+ joints include pelvis at index 0; 21/22/23 joints are body_pose starting at index 1 (left_hip)
+
     start_offset = 0 if n_joints >= 24 else 1
 
     frames: list[dict[str, list[float]]] = []
@@ -503,7 +503,7 @@ def _decode_pose_sequence(
                 break
             jm[SMPL_24_NAMES[target_idx]] = to_unit_quat(arr[t_i, j_i])
         if go_np is not None and start_offset == 0:
-            # Explicit global_orient overrides pelvis if both provided
+
             jm["pelvis"] = _decode_single_global_orient(go_np, t_i)
         frames.append(jm)
     return frames
@@ -520,7 +520,7 @@ def _flatten_npz_mapping(npz_obj: Any) -> dict[str, Any]:
     flat: dict[str, Any] = {}
     for k in npz_obj.files:
         v = npz_obj[k]
-        # Handle GVHMR/WHAM nested dict saved as 0-d object array
+
         if isinstance(v, np.ndarray) and v.dtype == object and v.ndim == 0:
             try:
                 inner = v.item()
@@ -531,7 +531,7 @@ def _flatten_npz_mapping(npz_obj: Any) -> dict[str, Any]:
             except Exception:
                 pass
         flat[str(k)] = v
-        # Also expose trailing segment after '/' (e.g. 'smpl_params_global/body_pose')
+
         if "/" in str(k):
             flat.setdefault(str(k).rsplit("/", 1)[-1], v)
     return flat
@@ -652,7 +652,7 @@ def _parse_json_actor_entry(
             if seq:
                 j_map = seq[0]
         else:
-            # Direct joint keys at dict top level (e.g. {"pelvis": [...], "left_hip": [...]})
+
             present_joints = {k: v for k, v in entry.items() if k in SMPL_24_NAMES or k in SMPL_JOINT_ALIASES}
             if present_joints:
                 j_map = _complete_24_joints(present_joints)
@@ -696,7 +696,7 @@ def _parse_json_bytes(raw_bytes: bytes, default_fps: float) -> tuple[float, list
         if fps <= 0.1 or fps > 240.0:
             fps = default_fps
 
-    # Case 1 & 2: frame list (top-level list or dict["frames"])
+
     raw_frames = doc if isinstance(doc, list) else (doc.get("frames") if isinstance(doc, dict) else None)
     if isinstance(raw_frames, list) and len(raw_frames) > 0:
         frames = []
@@ -732,16 +732,16 @@ def _parse_json_bytes(raw_bytes: bytes, default_fps: float) -> tuple[float, list
     if not isinstance(doc, dict):
         raise ValueError("Định dạng JSON SMPL không hợp lệ (cần object hoặc list frames).")
 
-    # Case 3a: joint_rotations as list-of-dicts OR dict-of-sequences
+
     jr = doc.get("joint_rotations") or doc.get("quats")
     joint_seq: list[dict[str, list[float]]] | None = None
     if isinstance(jr, list) and jr and isinstance(jr[0], dict):
         joint_seq = [_complete_24_joints(item) for item in jr]
     elif isinstance(jr, dict) and jr:
         first_v = next(iter(jr.values()))
-        # Detect dict-of-sequences: e.g. {"pelvis": [[x,y,z,w], ...]} vs single frame {"pelvis": [x,y,z,w]}
+
         if isinstance(first_v, list) and first_v and isinstance(first_v[0], (list, dict)):
-            # Beware single 3x3 orthogonal rotation matrix vs 3 frames of axis-angle vectors
+
             is_single_rotmat = False
             if len(first_v) == 3 and all(
                 isinstance(r, list) and len(r) == 3 and all(isinstance(n, (int, float)) for n in r)
@@ -763,7 +763,7 @@ def _parse_json_bytes(raw_bytes: bytes, default_fps: float) -> tuple[float, list
         else:
             joint_seq = [_complete_24_joints(jr)]
 
-    # Case 3b: sequence arrays (body_pose / global_orient / pose_world / poses)
+
     if joint_seq is None:
         _, body_pose = _pick_first(doc, ("body_pose", "pose_body", "pred_body_pose"))
         _, global_orient = _pick_first(doc, ("global_orient", "root_orient", "pred_global_orient"))
@@ -776,7 +776,7 @@ def _parse_json_bytes(raw_bytes: bytes, default_fps: float) -> tuple[float, list
             joint_seq = _decode_pose_sequence(None, global_orient=global_orient)
 
     if not joint_seq:
-        # Case 4: single-frame dict with direct SMPL joint names
+
         single = _parse_json_actor_entry(doc, default_aid=0, fps=fps, timestamp=0.0)
         if single is not None:
             return fps, [
@@ -831,9 +831,9 @@ def _parse_json_bytes(raw_bytes: bytes, default_fps: float) -> tuple[float, list
     return fps, frames
 
 
-# ---------------------------------------------------------------------------
-# Filtering & public API
-# ---------------------------------------------------------------------------
+
+
+
 
 def _split_cut_segments(frames: list[dict[str, Any]]) -> list[tuple[int, int]]:
     if not frames:
@@ -886,7 +886,7 @@ def _filter_smpl_frames(
                     for (_, a), q in zip(track, filt_q):
                         a["joint_rotations"][jname] = [round(q[0], 6), round(q[1], 6), round(q[2], 6), round(q[3], 6)]
             else:
-                # Guarantee unit norm & hemisphere continuity across non-cut frames
+
                 for jname in SMPL_24_NAMES:
                     prev_q = None
                     for _, a in track:
@@ -983,7 +983,7 @@ def parse_import_request(content_type: str, query_string: str, raw_body: bytes) 
         raise ValueError(f"JSON body không hợp lệ: {exc}") from exc
 
     if not isinstance(payload, dict):
-        # Raw JSON list of SMPL frames
+
         return "inline_smpl.json", raw_body, {
             "default_fps": _safe_float(qs.get("fps"), 24.0),
             "one_euro_min_cutoff": _as_opt_float(qs.get("one_euro_min_cutoff")),

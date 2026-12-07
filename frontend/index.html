@@ -11,7 +11,7 @@
 </head>
 <body class="dark">
   <div class="app">
-    <!-- ===== Thanh trên cùng ===== -->
+    
     <header class="topbar">
       <div class="brand">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="2.5"></circle><path d="M12 8v7M7 11h10M12 15l-4 6M12 15l4 6"></path></svg>
@@ -46,11 +46,11 @@
       </div>
     </header>
 
-    <!-- ===== Vùng làm việc ===== -->
+    
     <div class="workspace">
       <div class="stage">
         <div class="areas" id="areaRow" data-video-side="left">
-          <!-- Video 2D: kéo nút ⋮⋮ để đổi bên, kéo vạch để đổi độ rộng -->
+          
           <section class="area area-video" id="areaVideo" aria-label="Video 2D">
             <div class="area-head">
               <button type="button" class="grip" id="videoGrip" aria-label="Kéo để chuyển khung video sang bên kia" title="Kéo sang trái/phải để đổi chỗ">
@@ -81,7 +81,7 @@
                aria-label="Kéo để đổi độ rộng khung video" aria-valuemin="240" aria-valuemax="1200" aria-valuenow="400"
                title="Kéo để đổi độ rộng · nhấp đúp để về mặc định"></div>
 
-          <!-- Khung 3D -->
+          
           <section class="area area-viewport" id="areaViewport" aria-label="Khung 3D">
             <div class="area-head">
               <span class="area-title">Nhân vật 3D</span>
@@ -126,7 +126,7 @@
           </section>
         </div>
 
-        <!-- Dòng thời gian -->
+        
         <section class="area area-timeline" aria-label="Dòng thời gian">
           <div class="area-head">
             <span class="area-title">Dòng thời gian</span>
@@ -160,7 +160,7 @@
            aria-label="Kéo để đổi độ rộng bảng thuộc tính" aria-valuemin="260" aria-valuemax="560" aria-valuenow="330"
            title="Kéo để đổi độ rộng · nhấp đúp để về mặc định"></div>
 
-      <!-- ===== Bảng thuộc tính ===== -->
+      
       <aside class="area area-props" aria-label="Thuộc tính">
         <div class="area-head"><span class="area-title">Thuộc tính</span></div>
         <div class="area-body props-body">
@@ -177,7 +177,7 @@
           </nav>
 
           <div class="insp-body">
-            <!-- ===== Quét & AI ===== -->
+            
             <div class="tab-pane active" id="tabScan">
               <details class="sub-box" open>
                 <summary>Cấu hình quét GPU</summary>
@@ -285,7 +285,7 @@
               <div id="rsiStrip"></div>
             </div>
 
-            <!-- ===== Hậu kỳ ===== -->
+            
             <div class="tab-pane" id="tabPost">
               <details class="sub-box" open>
                 <summary>Đối tượng &amp; khoảng sửa</summary>
@@ -355,7 +355,7 @@
               </details>
             </div>
 
-            <!-- ===== Chỉnh khớp ===== -->
+            
             <div class="tab-pane" id="tabJoint">
               <details class="sub-box" open>
                 <summary>Chỉnh khớp trực tiếp</summary>
@@ -425,7 +425,7 @@
       </aside>
     </div>
 
-    <!-- ===== Thanh trạng thái ===== -->
+    
     <footer class="statusbar">
       <div class="status-progress">
         <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
@@ -444,13 +444,13 @@
   <script type="importmap">
     {
       "imports": {
-        "three": "./vendor/three/build/three.module.js",
-        "three/addons/": "./vendor/three/examples/jsm/"
+        "three": "/vendor/three/build/three.module.js",
+        "three/addons/": "/vendor/three/examples/jsm/"
       }
     }
   </script>
   <script type="module" src="./ui-layout.js"></script>
-  <script src="./vendor/kalidokit/kalidokit.umd.js"></script>
+  <script src="/vendor/kalidokit/kalidokit.umd.js"></script>
   <script type="module" src="./app.js"></script>
 </body>
 </html>

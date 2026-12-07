@@ -16,7 +16,7 @@ from typing import Iterable, Sequence
 
 import numpy as np
 
-# MediaPipe-33 indices
+
 BODY_IDXS = [0, 2, 5, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]
 FOOT_IDXS = [29, 30, 31, 32]
 _FOOT_SIDE = {"L": (29, 31, 27), "R": (30, 32, 28)}
@@ -40,9 +40,9 @@ def alpha_1e(dt: float, cutoff: float) -> float:
     return 1.0 / (1.0 + tau / d)
 
 
-# ---------------------------------------------------------------------------
-# Quaternion primitives ([x, y, z, w] convention matching Three.js / rig_solver)
-# ---------------------------------------------------------------------------
+
+
+
 
 def quat_normalize(q: Sequence[float]) -> tuple[float, float, float, float]:
     if q is None or len(q) != 4:
@@ -140,9 +140,9 @@ def quat_angular_velocity(
     return (q_rel[0] * scale, q_rel[1] * scale, q_rel[2] * scale)
 
 
-# ---------------------------------------------------------------------------
-# One-Euro Filters (1D, 3D, Quaternion SLERP)
-# ---------------------------------------------------------------------------
+
+
+
 
 class OneEuroFilter1D:
     def __init__(self, min_cutoff: float = 1.0, beta: float = 0.0, d_cutoff: float = 1.0):
@@ -445,7 +445,7 @@ def apply_bidirectional_one_euro(
                         _filter_actor_landmark_run_slots(out, run, (*BODY_IDXS, *FOOT_IDXS), mc, bt, dc)
                     run = []
 
-        # Also filter SMPL quaternions per segment if present on frames
+
         _filter_smpl_segment(out, s0, s1, mc, bt, dc)
 
     return out
@@ -549,9 +549,9 @@ def _filter_smpl_segment(
             frames[fi]["smpl"]["quats"][jk] = [round(c, 5) for c in qf]
 
 
-# ---------------------------------------------------------------------------
-# Analytical 2-Bone Leg IK & Foot-Lock Anti-Slide
-# ---------------------------------------------------------------------------
+
+
+
 
 def solve_two_bone_leg_ik(
     hip: Sequence[float],
@@ -588,7 +588,7 @@ def solve_two_bone_leg_ik(
     dist = _clamp(raw_dist, min_d, max_d)
     reached = (min_d <= raw_dist <= max_d)
 
-    # Knee bend pole vector orthogonal to hip->target axis
+
     if pole_hint is not None:
         pole = np.asarray(pole_hint, dtype=np.float64)
     else:
@@ -596,7 +596,7 @@ def solve_two_bone_leg_ik(
     pole_ortho = pole - np.dot(pole, dir_n) * dir_n
     p_norm = float(np.linalg.norm(pole_ortho))
     if p_norm < 1e-6:
-        # Default knee bends forward (+Z in R15 stage space)
+
         fb = np.array([0.0, 0.0, 1.0], dtype=np.float64)
         pole_ortho = fb - np.dot(fb, dir_n) * dir_n
         p_norm = float(np.linalg.norm(pole_ortho))
@@ -656,7 +656,7 @@ def compute_hip_adjustment_3d(
                 if dy_fix < need_dy:
                     need_dy = dy_fix
             else:
-                # Pull horizontally so r_horiz fits comfortably within safe_reach, and drop vertically to match
+
                 pull = r_horiz - safe_reach * 0.96
                 ux = dx / max(1e-9, r_horiz)
                 uz = dz / max(1e-9, r_horiz)
@@ -933,8 +933,8 @@ def apply_two_bone_foot_lock(
                         is_contact = bool(smpl_fc[side])
                         if is_contact and not st["on"]:
                             st["on"] = True
-                            # If re-entering stance during active release window (rapid chatter),
-                            # preserve continuity from last applied target instead of teleporting.
+
+
                             if st["release_step"] > 0 and st["last_tgt"] is not None:
                                 st["lock"] = st["last_tgt"].copy()
                             else:
@@ -987,8 +987,8 @@ def apply_two_bone_foot_lock(
                     st["prev"] = stage
                     st["prev_t"] = t
 
-                # Compute LowerTorso hip 3D adjustment (primarily vertical drop, plus horizontal
-                # pull when extreme horizontal drift exceeds leg reach) so stance legs never over-stretch.
+
+
                 hip_delta_3d = np.zeros(3, dtype=np.float64)
                 if present and root is not None and side_targets:
                     wlm = wlms[slot]
@@ -1014,11 +1014,11 @@ def apply_two_bone_foot_lock(
                         if abs(dz_s) > abs(hip_delta_3d[2]):
                             hip_delta_3d[2] = dz_s
 
-                # Smooth IK rootDelta transition:
-                # - During stance, allow immediate reach-preserving adjustment so planted foot stays pinned,
-                #   while smoothing recovery smoothly over transition_frames.
-                # - Track prev_ik_root_delta separately from squat_shift_y compensation so frame i's
-                #   landmark knee-bend squat compensation never leaks into frame i+1.
+
+
+
+
+
                 target_root_delta = np.array([
                     _clamp(float(hip_delta_3d[0]), -lim[0], lim[0]),
                     _clamp(float(hip_delta_3d[1]), -lim[1], lim[1]),
@@ -1045,7 +1045,7 @@ def apply_two_bone_foot_lock(
                 prev_ik_root_delta = ik_root_delta.copy()
                 emitted_root_delta = ik_root_delta.copy()
 
-                # Apply analytical 2-bone Leg IK in stage space and write back to worldLandmarks
+
                 ik_applied = False
                 if apply_ik_to_landmarks and present and root is not None and side_targets:
                     wlm = wlms[slot]
@@ -1072,7 +1072,7 @@ def apply_two_bone_foot_lock(
                                 _write_r15_to_wlm(wlm[f_idx], f_local, z_scale)
                         ik_applied = True
 
-                    # Compensate emitted rootDelta.y for any change in _approx_stage_root's squat_drop
+
                     new_root = _approx_stage_root(l2ds[slot], wlm)
                     if new_root is not None:
                         squat_shift_y = float(new_root[1]) - old_root_y

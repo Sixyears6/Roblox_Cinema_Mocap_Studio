@@ -10,8 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import motion_filters as mf
-import rsi_engine
+from backend.motion import motion_filters as mf
+from backend.motion import rsi_engine
 
 
 def _axis_angle_quat(axis, angle_rad):
@@ -30,9 +30,9 @@ def _make_standing_frame(t: float, root_x: float = 0.0, root_y: float = 0.0, l_f
     l2d = [{"x": 0.5, "y": 0.5, "z": 0.0, "visibility": 0.0} for _ in range(33)]
 
     def set_pt(idx, sx, sy, sz, vis=0.96):
-        # Stage (+X left, +Y up, +Z front) -> MediaPipe worldLandmarks (x, -y, -z)
+
         wlm[idx] = {"x": float(sx), "y": float(-sy), "z": float(-sz), "visibility": vis}
-        # Map root_x into 2D hip anchor_x so _approx_stage_root returns ~root_x
+
         l2d[idx] = {
             "x": float(0.5 + (sx + root_x) * 0.21),
             "y": float(0.60 - (sy + root_y) * 0.35),
@@ -47,7 +47,7 @@ def _make_standing_frame(t: float, root_x: float = 0.0, root_y: float = 0.0, l_f
     set_pt(14, -0.22, 0.22, 0.0)
     set_pt(15, 0.22, -0.02, 0.02)
     set_pt(16, -0.22, -0.02, 0.02)
-    # Hips, knees, ankles, heels, toes (local relative to root)
+
     set_pt(23, 0.11, 0.0, 0.0)
     set_pt(24, -0.11, 0.0, 0.0)
     set_pt(25, 0.11, -0.38, 0.06)
@@ -78,9 +78,9 @@ class TestMotionFiltersPhase2(unittest.TestCase):
         raw_quats = []
         times = []
         for i in range(n):
-            ang = (i / 45.0) * math.pi  # 4 deg/frame, crosses +/-pi multiple times
+            ang = (i / 45.0) * math.pi
             q = _axis_angle_quat([0.0, 1.0, 0.25], ang)
-            # Inject deliberate antipodal sign flips (-q) every few frames and right at +/-pi
+
             if i % 7 == 0 or abs((ang % (2 * math.pi)) - math.pi) < 0.2:
                 q = (-q[0], -q[1], -q[2], -q[3])
             raw_quats.append(q)
@@ -120,7 +120,7 @@ class TestMotionFiltersPhase2(unittest.TestCase):
         flt = mf.QuaternionOneEuroFilter(min_cutoff=0.5, beta=0.4, d_cutoff=1.0)
         out = [flt.filter(q, t=t) for q, t in zip(noisy, times)]
 
-        # Measure RMS error vs ground-truth base_q after 20-frame warmup
+
         raw_errs = [math.degrees(mf.quat_angle_rad(base_q, q)) for q in noisy[20:]]
         flt_errs = [math.degrees(mf.quat_angle_rad(base_q, q)) for q in out[20:]]
         rms_raw = math.sqrt(sum(e * e for e in raw_errs) / len(raw_errs))
@@ -138,16 +138,16 @@ class TestMotionFiltersPhase2(unittest.TestCase):
         q1 = _axis_angle_quat([1.0, 0.0, 0.0], math.radians(90.0))
         flt = mf.QuaternionOneEuroFilter(min_cutoff=0.8, beta=1.8, d_cutoff=1.0)
 
-        # Warmup at rest
+
         for i in range(20):
             flt.filter(q0, t=i * dt)
 
-        # Fast step at frame 20
+
         lag_frames = None
         for step in range(10):
             q_out = flt.filter(q1, t=(20 + step) * dt)
             rem_deg = math.degrees(mf.quat_angle_rad(q_out, q1))
-            if rem_deg < 45.0:  # crossed 50% of 90-deg step
+            if rem_deg < 45.0:
                 lag_frames = step
                 break
 
@@ -180,7 +180,7 @@ class TestMotionFiltersPhase2(unittest.TestCase):
         self.assertAlmostEqual(float(np.linalg.norm(res["knee"] - hip)), l1, places=5)
         self.assertAlmostEqual(float(np.linalg.norm(res["ankle"] - res["knee"])), l2, places=5)
 
-        # Over-reach target: should clamp cleanly without NaN and report stretch > 0
+
         far_target = np.array([0.11, -1.50, 0.0])
         res_far = mf.solve_two_bone_leg_ik(hip, knee, ankle, far_target)
         self.assertFalse(res_far["reached"])
@@ -197,12 +197,12 @@ class TestMotionFiltersPhase2(unittest.TestCase):
         dt = 1.0 / 30.0
         frames = []
         for i in range(30):
-            # Frames 0..14: left foot in stance, raw foot tries to drift +0.015/frame in X
-            # Frames 15..29: left foot lifts into swing
+
+
             in_stance = i < 15
             drift_x = 0.012 * i if in_stance else 0.18 + 0.015 * (i - 14)
             l_y = -0.80 if in_stance else -0.80 + 0.04 * min(8, i - 14)
-            # Also lift hip slightly during late stance to trigger hip height adjustment
+
             root_y = 0.08 if (8 <= i < 15) else 0.0
             frames.append(
                 _make_standing_frame(
@@ -220,7 +220,7 @@ class TestMotionFiltersPhase2(unittest.TestCase):
         self.assertGreater(stats["contact_frames"], 10)
         self.assertGreater(stats["ik_frames"], 10)
 
-        # Measure left ankle stage-space slip during stance frames (0..14)
+
         stance_ankles = []
         for i in range(15):
             wlm = out[i]["worldLandmarks"][0]
@@ -242,7 +242,7 @@ class TestMotionFiltersPhase2(unittest.TestCase):
             f"Expected foot slip < 0.01 during stance, got {max_slip:.5f}"
         )
 
-        # Check hip rootDelta continuity across stance -> swing transition (frames 13..22)
+
         root_deltas = [np.array(out[i]["footLock"][0]["rootDelta"]) for i in range(len(out))]
         max_hip_jump = 0.0
         for i in range(13, 23):
@@ -304,7 +304,7 @@ class TestMotionFiltersPhase2(unittest.TestCase):
         )
         self.assertLess(lag, 2)
 
-        # Duplicate timestamp must not explode angular velocity / next-frame step
+
         flt_d = mf.QuaternionOneEuroFilter(**cfg)
         flt_d.filter(q0, t=0.0)
         q_small = _axis_angle_quat([0.0, 1.0, 0.0], math.radians(5.0))
@@ -335,11 +335,11 @@ class TestMotionFiltersPhase2(unittest.TestCase):
             rd = out_c[i]["footLock"][0]["rootDelta"]
             ank = mf._r15_xyz(wlm[27], 0.92)
             ank_xs.append(root[0] + rd[0] + ank[0])
-        # Frame 5->6 and 7->8 chatter re-entries must have zero teleport jump (< 0.03)
+
         self.assertLess(abs(ank_xs[6] - ank_xs[5]), 0.03)
         self.assertLess(abs(ank_xs[8] - ank_xs[7]), 0.03)
 
-        # Horizontal over-reach: compute_hip_adjustment_3d pulls horizontally when r_horiz > reach
+
         dx, dy, dz = mf.compute_hip_adjustment_3d([0.0, 0.0, 0.0], [([0.95, -0.10, 0.0], 0.80)])
         self.assertGreater(dx, 0.10)
         self.assertLessEqual(dy, 0.0)

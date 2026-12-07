@@ -1,4 +1,4 @@
-/* ===== Màu kiểu Blender: nền tối, khung xám, xanh khi chọn, cam cho key / đối tượng chọn ===== */
+
     :root {
       --bg-workspace: #161616;
       --bg-topbar: #2A2A2A;
@@ -27,7 +27,7 @@
       --video-w: 400px;
       --timeline-h: 196px;
       --radius: 4px;
-      /* Tên cũ app.js / style inline vẫn dùng */
+      
       --ink: var(--text-main);
       --ink-muted: var(--text-muted);
       --surface: var(--bg-panel);
@@ -37,7 +37,7 @@
       --ochre-bg: var(--warn-bg);
     }
 
-    /* app.js bật class "dark" cho nền tối; không có class đó là nền sáng */
+    
     body:not(.dark) {
       --bg-workspace: #BDBDBD;
       --bg-topbar: #E4E4E4;
@@ -82,7 +82,7 @@
     .mono { font-family: 'JetBrains Mono', monospace; font-variant-numeric: tabular-nums; }
     svg.icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
 
-    /* ===== Khung tổng ===== */
+    
     .app {
       display: grid;
       grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--status-h);
@@ -90,7 +90,7 @@
       height: 100vh;
     }
 
-    /* ===== Thanh trên cùng ===== */
+    
     .topbar {
       display: flex;
       align-items: center;
@@ -140,7 +140,7 @@
     .status-dot.ready { background: var(--ok); }
     .status-dot.error { background: var(--danger); }
 
-    /* ===== Nút & ô nhập ===== */
+    
     button {
       font-family: inherit;
       font-size: 11.5px;
@@ -262,7 +262,7 @@
     body:not(.dark) .badge.active { color: #24467A; }
     .badge.warn { background: var(--warn-bg); color: var(--warn); cursor: help; }
 
-    /* ===== Vùng làm việc: các "area" như Blender ===== */
+    
     .workspace {
       display: flex;
       min-height: 0;
@@ -305,7 +305,7 @@
     .area-head .spacer { flex: 1 1 auto; }
     .area-body { position: relative; flex: 1 1 auto; min-height: 0; min-width: 0; }
 
-    /* Khung video: đổi bên + kéo giãn (ui-layout.js) */
+    
     .area-video { order: 1; flex: 0 0 var(--video-w); position: relative; }
     .area-viewport { order: 3; flex: 1 1 0; }
     .areas[data-video-side="right"] .area-video { order: 3; }
@@ -358,7 +358,7 @@
     .dock-hint.left { left: 0; display: flex; }
     .dock-hint.right { right: 0; display: flex; }
 
-    /* ===== Video 2D ===== */
+    
     .video-body { background: #121212; display: flex; align-items: center; justify-content: center; overflow: hidden; }
     #refVideo, #refImage { width: 100%; height: 100%; object-fit: contain; display: none; }
     #overlayCanvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
@@ -383,7 +383,7 @@
     .dropzone .dz-steps { max-width: 280px; font-size: 12px; line-height: 1.45; color: #C5C5C5; }
     .dropzone:hover, .dropzone.dragover { border-color: var(--accent); background: var(--accent-bg); }
 
-    /* ===== Khung 3D ===== */
+    
     #threeContainer { position: absolute; inset: 0; }
     #shortsGuide {
       position: absolute;
@@ -446,7 +446,7 @@
     }
     .vp-hud strong { color: #FFFFFF; font-weight: 500; }
 
-    /* ===== Dòng thời gian ===== */
+    
     .tl-controls { display: flex; align-items: center; gap: 2px; }
     .tl-controls button { padding: 3px 8px; font-size: 11px; }
     #kfTimeLabel {
@@ -477,7 +477,7 @@
       touch-action: none;
     }
 
-    /* ===== Bảng thuộc tính bên phải ===== */
+    
     .props-splitter { order: 0; }
     .area-props { flex: 0 0 var(--props-w); }
     .props-body { display: flex; min-height: 0; }
@@ -516,7 +516,7 @@
     .tab-pane { display: none; flex-direction: column; gap: 6px; }
     .tab-pane.active { display: flex; }
 
-    /* Panel thu gọn được như Blender (details/summary) */
+    
     .sub-box {
       background: var(--bg-subpanel);
       border-radius: var(--radius);
@@ -639,7 +639,7 @@
     .progress-bar { width: 90px; height: 4px; background: var(--bg-input); border-radius: 2px; overflow: hidden; flex-shrink: 0; }
     .progress-fill { width: 0%; height: 100%; background: var(--accent); transition: width 0.12s ease; }
 
-    /* ===== Thanh trạng thái dưới cùng ===== */
+    
     .statusbar {
       display: flex;
       align-items: center;
@@ -672,7 +672,7 @@
       color: var(--text-main);
     }
 
-    /* Màn hẹp: xếp chồng các khung, bỏ kéo giãn */
+    
     @media (max-width: 1100px) {
       .status-keys, .tl-legend { display: none; }
       .ws-tab { padding: 5px 9px; }
@@ -690,7 +690,7 @@
       .splitter, .grip, #btnSwapVideo { display: none; }
     }
 
-/* ===== Gemini Vision Prompt & Performance ===== */
+
 #geminiPromptOut {
   width: 100%;
   font: 11px/1.45 "JetBrains Mono", ui-monospace, monospace;

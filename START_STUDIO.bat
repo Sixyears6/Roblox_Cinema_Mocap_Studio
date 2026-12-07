@@ -20,5 +20,5 @@ start "" powershell -NoProfile -WindowStyle Hidden -Command "Start-Sleep -Second
 echo Dang nap AI RTMW3D-X + Depth-Anything-V2 len card RTX 3050 (cho ~5 giay)...
 echo (Giu cua so den nay mo trong luc dung. Muon tat han thi dong cua so nay!)
 echo.
-py -3.13 server.py
+py -3.13 -m backend.server
 pause

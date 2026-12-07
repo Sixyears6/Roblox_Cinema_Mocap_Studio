@@ -13,10 +13,10 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-import depth_curriculum
-import depth_fusion
-import rsi_engine
-import server
+from backend.vision import depth_curriculum
+from backend.vision import depth_fusion
+from backend.motion import rsi_engine
+from backend import server
 
 
 def _make_blank_33():
@@ -34,7 +34,7 @@ def _make_standing_actor(
     wlm = _make_blank_33()
     l2d = _make_blank_33()
 
-    # Stage/MP world coords: +X char left, +Y down, +Z away
+
     pts3d = {
         0: (0.0, -0.78, -0.08),
         2: (0.04, -0.81, -0.06),
@@ -73,7 +73,7 @@ def _make_standing_actor(
         pts3d[21] = (0.18, -1.12, -0.09)
 
     if inverted_3d_upright_2d or inverted_both:
-        # Swap shoulder and hip Y in 3D (shoulders below hips in +Y down -> sh_y > hp_y)
+
         pts3d[11] = (0.20, 0.10, 0.0)
         pts3d[12] = (-0.20, 0.10, 0.0)
         pts3d[23] = (0.11, -0.45, 0.0)
@@ -89,7 +89,7 @@ def _make_standing_actor(
         }
 
     if inverted_3d_upright_2d:
-        # Force 2D to stay clearly upright (hip_y_2d > sh_y_2d + 0.15)
+
         l2d[11]["y"] = 0.34
         l2d[12]["y"] = 0.34
         l2d[23]["y"] = 0.56
@@ -120,7 +120,7 @@ class TestBackendAI(unittest.TestCase):
         self.assertAlmostEqual(cfg_lock["clavicle_budget"], 0.50, places=2)
         self.assertAlmostEqual(cfg_lock["extremity_budget"], 0.40, places=2)
 
-        # Simulate progression to CALIBRATE and FLEX
+
         cur = depth_curriculum.ensure_curriculum(mem)
         cur["stage"] = depth_curriculum.STAGE_CALIBRATE
         cfg_cal = depth_curriculum.depth_cfg_for_scan(mem)
@@ -134,7 +134,7 @@ class TestBackendAI(unittest.TestCase):
         self.assertAlmostEqual(cfg_flex["clavicle_budget"], 1.00, places=2)
         self.assertAlmostEqual(cfg_flex["extremity_budget"], 1.00, places=2)
 
-        # Backward compatibility on absorb_depth_clip
+
         cur["stage"] = depth_curriculum.STAGE_LOCK
         stats = {
             "samples": 20,
@@ -153,7 +153,7 @@ class TestBackendAI(unittest.TestCase):
 
     def test_depth_fusion_extremity_reanchor_and_overhead_anti_clip(self):
         engine = depth_fusion.DepthAnythingV2Engine(Path("nonexistent_model.onnx"), use_dml=False, crop_depth=False)
-        # Provide deterministic synthetic depth map (gradient: top nearer/brighter, center torso mid)
+
         dmap = np.linspace(0.2, 0.8, 180 * 320, dtype=np.float32).reshape(180, 320)
         engine.ready = True
         engine.infer_depth_map = lambda _bgr: dmap
@@ -162,10 +162,10 @@ class TestBackendAI(unittest.TestCase):
         frames_bgr = []
         for i in range(6):
             wlm, l2d = _make_standing_actor(hand_dz=-0.05, foot_dz=-0.12, overhead_left=True)
-            # Put left wrist well above shoulders and slightly close in X to torso center to test overhead anti-clip exemption
+
             wlm[15]["z"] = -0.35
             l2d[15]["x"] = 0.52
-            l2d[15]["y"] = 0.20  # above shoulders (l2d[11/12].y ~ 0.37)
+            l2d[15]["y"] = 0.20
             frames.append({"t": i * 0.08, "cut": i == 0, "worldLandmarks": [wlm], "landmarks": [l2d]})
             frames_bgr.append(np.zeros((180, 320, 3), dtype=np.uint8))
 
@@ -185,29 +185,29 @@ class TestBackendAI(unittest.TestCase):
         self.assertIsNotNone(engine.last_depth_stats)
         for fr in out:
             w = fr["worldLandmarks"][0]
-            # Hand Z must remain anatomically bounded near wrist Z (<= 0.18m)
+
             for hj in (17, 19, 21):
                 self.assertLessEqual(abs(w[hj]["z"] - w[15]["z"]), 0.185)
             for hj in (18, 20, 22):
                 self.assertLessEqual(abs(w[hj]["z"] - w[16]["z"]), 0.185)
-            # Foot Z must remain anatomically bounded near ankle Z (<= 0.24m)
+
             for fj in (29, 31):
                 self.assertLessEqual(abs(w[fj]["z"] - w[27]["z"]), 0.245)
             for fj in (30, 32):
                 self.assertLessEqual(abs(w[fj]["z"] - w[28]["z"]), 0.245)
-            # All Z values finite
+
             for p in w:
                 self.assertTrue(math.isfinite(p["z"]))
 
-        # Overhead wrist should NOT be clamped onto torso Z + 0.17 (anti-body-clip exemption)
+
         w0 = out[-1]["worldLandmarks"][0]
         torso_z = 0.25 * (w0[11]["z"] + w0[12]["z"] + w0[23]["z"] + w0[24]["z"])
         self.assertLess(w0[15]["z"], torso_z + 0.05)
 
     def test_rsi_downstream_carry_inverted_spine_gating_and_rig_signals(self):
-        # 1. Downstream carry in _apply_2d_guided_alignment & apply_profile_config
+
         wlm, l2d = _make_standing_actor(hand_dz=-0.06, foot_dz=-0.14)
-        # Perturb wrist 15 and ankle 27 in 3D relative to 2D so 2D alignment applies a real shift
+
         wlm[15]["x"] += 0.12
         wlm[15]["y"] -= 0.10
         wlm[27]["x"] -= 0.10
@@ -225,13 +225,13 @@ class TestBackendAI(unittest.TestCase):
         self.assertAlmostEqual(new_foot_vec[0], orig_foot_vec[0], places=2)
         self.assertAlmostEqual(new_foot_vec[1], orig_foot_vec[1], places=2)
 
-        # apply_profile_config carries hand Z bias matching wrist Z bias
+
         orig_hand_dz = seq[0]["worldLandmarks"][0][19]["z"] - seq[0]["worldLandmarks"][0][15]["z"]
         biased = rsi_engine.apply_profile_config(seq, {"arm_z_bias": 0.15, "z_scale": 1.0, "actor_z_sep": 0.35})
         bw = biased[0]["worldLandmarks"][0]
         self.assertAlmostEqual(bw[19]["z"] - bw[15]["z"], orig_hand_dz, places=3)
 
-        # 2. Inverted-spine 2D gating in evaluate_sequence
+
         w_inv_both, l_inv_both = _make_standing_actor(inverted_both=True)
         w_inv_bad, l_inv_bad = _make_standing_actor(inverted_3d_upright_2d=True)
         seq_both = [{"t": i * 0.05, "cut": i == 0, "worldLandmarks": [copy.deepcopy(w_inv_both)], "landmarks": [copy.deepcopy(l_inv_both)]} for i in range(4)]
@@ -240,7 +240,7 @@ class TestBackendAI(unittest.TestCase):
         m_bad = rsi_engine.evaluate_sequence(seq_bad)
         self.assertGreater(m_both["anatomy"], m_bad["anatomy"], "Legitimate handstand/inverted 2D+3D must not be penalized like corrupted upright-2D/inverted-3D")
 
-        # 3. Full run_rsi_refinement with temp rsi_memory.json + rigSignals validation
+
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
             mem_path = td_path / "rsi_memory.json"
@@ -249,7 +249,7 @@ class TestBackendAI(unittest.TestCase):
             for i in range(5):
                 w, l = _make_standing_actor(hand_dz=-0.05, foot_dz=-0.10)
                 if i == 2:
-                    w[19]["x"] += 0.45  # hand spike to test despike/one-euro on 17..22
+                    w[19]["x"] += 0.45
                 raw_frames.append({"t": i * 0.05, "cut": i == 0, "worldLandmarks": [w], "landmarks": [l]})
 
             refined, summary = rsi_engine.run_rsi_refinement(
@@ -284,12 +284,12 @@ class TestBackendAI(unittest.TestCase):
                     self.assertAlmostEqual(_vec_norm(rs["poles"][pk]), 1.0, places=2)
 
     def test_server_coco133_hands_and_single_frame_rig_signals(self):
-        # Verify COCO-133 hand slots 17..22 are mapped cleanly in server.run_rtmw3d_on_bgr
+
         kp2d = np.zeros((1, 133, 2), dtype=np.float32)
         kp3d = np.zeros((1, 133, 3), dtype=np.float32)
         scores = np.full((1, 133), 0.92, dtype=np.float32)
 
-        # Populate COCO-17 body + feet + COCO-133 hand keypoints (91..132)
+
         coords_px = {
             0: (320, 90), 1: (328, 84), 2: (312, 84), 3: (336, 88), 4: (304, 88),
             5: (360, 140), 6: (280, 140), 7: (375, 200), 8: (265, 200),
@@ -297,9 +297,9 @@ class TestBackendAI(unittest.TestCase):
             11: (342, 240), 12: (298, 240), 13: (344, 310), 14: (296, 310),
             15: (344, 380), 16: (296, 380),
             17: (344, 395), 19: (344, 390), 20: (296, 395), 22: (296, 390),
-            # Left hand: 91=wrist, 95=thumb4, 96=forefinger1, 108=pinky1
+
             91: (380, 255), 95: (372, 268), 96: (386, 275), 108: (392, 273),
-            # Right hand: 112=wrist, 116=thumb4, 117=forefinger1, 129=pinky1
+
             112: (260, 255), 116: (268, 268), 117: (254, 275), 129: (248, 273),
         }
         for c_idx, (px, py) in coords_px.items():
@@ -319,7 +319,7 @@ class TestBackendAI(unittest.TestCase):
             self.assertGreater(l0[slot]["visibility"], 0.5, f"Hand slot {slot} not populated")
             self.assertTrue(all(math.isfinite(w0[slot][c]) for c in ("x", "y", "z")))
 
-        # Verify analyze_media_bytes emits rigSignals even on single-image & use_rsi=False scans
+
         ok, png_buf = cv2.imencode(".png", img)
         self.assertTrue(ok)
         raw_png = png_buf.tobytes()

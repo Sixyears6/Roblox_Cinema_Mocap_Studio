@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from '../vendor/three/build/three.module.js';
-import * as rigSolver from '../rig_solver.js';
-import { humanizeActorArms } from '../arm_humanize.js';
-import { QuaternionOneEuroFilter } from '../motion_filters.js';
+import * as rigSolver from '../frontend/solvers/rig_solver.js';
+import { humanizeActorArms } from '../frontend/solvers/arm_humanize.js';
+import { QuaternionOneEuroFilter } from '../frontend/solvers/motion_filters.js';
 
 const {
   RIG_CONFIG,
@@ -41,11 +41,7 @@ function createEmpty33(val = 0, vis = 0.95) {
   return Array.from({ length: 33 }, () => ({ x: val, y: val, z: val, visibility: vis }));
 }
 
-/**
- * Build consistent MediaPipe worldLandmarks (wlm) and normalized 2D landmarks (lm2d)
- * from 3D stage-space joint points (+X character left, +Y up, +Z front).
- * mpWorldToR15 maps (lm.x, -lm.y, -lm.z) -> stage (x, y, z).
- */
+
 function buildSyntheticLandmarks(pts, visOverrides = {}) {
   const wlm = createEmpty33(0, 0.0);
   const lm2d = createEmpty33(0.5, 0.0);
@@ -62,33 +58,33 @@ function buildSyntheticLandmarks(pts, visOverrides = {}) {
   };
 
   const defaults = {
-    0: new THREE.Vector3(0, 0.82, 0.14),    // nose
-    2: new THREE.Vector3(0.04, 0.85, 0.10), // lEye
-    5: new THREE.Vector3(-0.04, 0.85, 0.10),// rEye
-    7: new THREE.Vector3(0.08, 0.83, 0.0),  // lEar
-    8: new THREE.Vector3(-0.08, 0.83, 0.0), // rEar
-    11: new THREE.Vector3(0.20, 0.52, 0.0), // lSh
-    12: new THREE.Vector3(-0.20, 0.52, 0.0),// rSh
-    13: new THREE.Vector3(0.22, 0.24, 0.0), // lEl
-    14: new THREE.Vector3(-0.22, 0.24, 0.0),// rEl
-    15: new THREE.Vector3(0.22, -0.02, 0.02),// lWr
-    16: new THREE.Vector3(-0.22, -0.02, 0.02),// rWr
-    17: new THREE.Vector3(0.22, -0.11, -0.02),// lPinky
-    18: new THREE.Vector3(-0.22, -0.11, -0.02),// rPinky
-    19: new THREE.Vector3(0.22, -0.11, 0.05),// lIndex
-    20: new THREE.Vector3(-0.22, -0.11, 0.05),// rIndex
-    21: new THREE.Vector3(0.20, -0.08, 0.07),// lThumb
-    22: new THREE.Vector3(-0.20, -0.08, 0.07),// rThumb
-    23: new THREE.Vector3(0.11, 0.0, 0.0),  // lHip
-    24: new THREE.Vector3(-0.11, 0.0, 0.0), // rHip
-    25: new THREE.Vector3(0.11, -0.40, 0.0),// lKnee
-    26: new THREE.Vector3(-0.11, -0.40, 0.0),// rKnee
-    27: new THREE.Vector3(0.11, -0.80, 0.0),// lAnk
-    28: new THREE.Vector3(-0.11, -0.80, 0.0),// rAnk
-    29: new THREE.Vector3(0.11, -0.84, -0.05),// lHeel
-    30: new THREE.Vector3(-0.11, -0.84, -0.05),// rHeel
-    31: new THREE.Vector3(0.11, -0.84, 0.14),// lToe
-    32: new THREE.Vector3(-0.11, -0.84, 0.14),// rToe
+    0: new THREE.Vector3(0, 0.82, 0.14),
+    2: new THREE.Vector3(0.04, 0.85, 0.10),
+    5: new THREE.Vector3(-0.04, 0.85, 0.10),
+    7: new THREE.Vector3(0.08, 0.83, 0.0),
+    8: new THREE.Vector3(-0.08, 0.83, 0.0),
+    11: new THREE.Vector3(0.20, 0.52, 0.0),
+    12: new THREE.Vector3(-0.20, 0.52, 0.0),
+    13: new THREE.Vector3(0.22, 0.24, 0.0),
+    14: new THREE.Vector3(-0.22, 0.24, 0.0),
+    15: new THREE.Vector3(0.22, -0.02, 0.02),
+    16: new THREE.Vector3(-0.22, -0.02, 0.02),
+    17: new THREE.Vector3(0.22, -0.11, -0.02),
+    18: new THREE.Vector3(-0.22, -0.11, -0.02),
+    19: new THREE.Vector3(0.22, -0.11, 0.05),
+    20: new THREE.Vector3(-0.22, -0.11, 0.05),
+    21: new THREE.Vector3(0.20, -0.08, 0.07),
+    22: new THREE.Vector3(-0.20, -0.08, 0.07),
+    23: new THREE.Vector3(0.11, 0.0, 0.0),
+    24: new THREE.Vector3(-0.11, 0.0, 0.0),
+    25: new THREE.Vector3(0.11, -0.40, 0.0),
+    26: new THREE.Vector3(-0.11, -0.40, 0.0),
+    27: new THREE.Vector3(0.11, -0.80, 0.0),
+    28: new THREE.Vector3(-0.11, -0.80, 0.0),
+    29: new THREE.Vector3(0.11, -0.84, -0.05),
+    30: new THREE.Vector3(-0.11, -0.84, -0.05),
+    31: new THREE.Vector3(0.11, -0.84, 0.14),
+    32: new THREE.Vector3(-0.11, -0.84, 0.14),
   };
 
   for (const [k, defVec] of Object.entries(defaults)) {
@@ -133,9 +129,7 @@ function assertFiniteUnitQuats(actor, label) {
   }
 }
 
-/**
- * Forward kinematics world orientations for all 19 joints.
- */
+
 function computeFkWorldQuats(quats) {
   const qLT = (quats.lowerTorso || ID_QUAT).clone();
   const qMT = qLT.clone().multiply(quats.midTorso || ID_QUAT);
@@ -176,10 +170,10 @@ function angleDeg(vA, vB) {
   return THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(a.dot(b), -1, 1)));
 }
 
-// =========================================================================
-// Legacy Baseline Solver (self-contained reference from pre-upgrade app.js)
-// Used strictly for AC2 accuracy comparison against solveSingleActorPose.
-// =========================================================================
+
+
+
+
 function legacySolveSingleActor(wlm, lm2d) {
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const vis = (i) => lm2d[i]?.visibility ?? 0;
@@ -337,9 +331,9 @@ function legacySolveSingleActor(wlm, lm2d) {
   };
 }
 
-// =========================================================================
-// TESTS
-// =========================================================================
+
+
+
 
 test('rig_solver exports required public contract', () => {
   assert.ok(Array.isArray(JOINT_KEYS) && JOINT_KEYS.length >= 19);
@@ -356,7 +350,7 @@ test('rig_solver exports required public contract', () => {
 test('AC1: Boundary poses produce finite unit quaternions, zero NaN/Inf, and independent joint articulation', () => {
   const scenarios = [];
 
-  // (a) Arms straight overhead 180 deg
+
   scenarios.push({
     name: 'overhead_180',
     pts: {
@@ -375,7 +369,7 @@ test('AC1: Boundary poses produce finite unit quaternions, zero NaN/Inf, and ind
     },
   });
 
-  // (b1) 90 deg torso yaw + 100 deg forward bend + thoracic counter-twist
+
   {
     const rot90 = new THREE.Quaternion().setFromAxisAngle(UP_VEC, Math.PI / 2);
     const rotBend = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), THREE.MathUtils.degToRad(100));
@@ -399,7 +393,7 @@ test('AC1: Boundary poses produce finite unit quaternions, zero NaN/Inf, and ind
     });
   }
 
-  // (b2) 180 deg torso yaw + deep backbend (spineDir.y < -0.62)
+
   {
     const rot180 = new THREE.Quaternion().setFromAxisAngle(UP_VEC, Math.PI);
     const backBend = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), THREE.MathUtils.degToRad(-135));
@@ -420,7 +414,7 @@ test('AC1: Boundary poses produce finite unit quaternions, zero NaN/Inf, and ind
     });
   }
 
-  // (c) Deep squat 140 deg knee bend
+
   scenarios.push({
     name: 'deep_squat_140',
     pts: {
@@ -437,7 +431,7 @@ test('AC1: Boundary poses produce finite unit quaternions, zero NaN/Inf, and ind
     },
   });
 
-  // (d) Independent neck turn/nod
+
   scenarios.push({
     name: 'neck_turn_nod',
     pts: {
@@ -449,7 +443,7 @@ test('AC1: Boundary poses produce finite unit quaternions, zero NaN/Inf, and ind
     },
   });
 
-  // (e) Clavicle shrug + cross-body reach
+
   scenarios.push({
     name: 'clavicle_shrug_cross_body',
     pts: {
@@ -468,7 +462,7 @@ test('AC1: Boundary poses produce finite unit quaternions, zero NaN/Inf, and ind
     },
   });
 
-  // (f) Hand wrist flexion/deviation & foot dorsiflexion/plantarflexion
+
   scenarios.push({
     name: 'wrist_ankle_flexion',
     pts: {
@@ -479,10 +473,10 @@ test('AC1: Boundary poses produce finite unit quaternions, zero NaN/Inf, and ind
       21: new THREE.Vector3(0.26, 0.0, 0.10),
       27: new THREE.Vector3(0.11, -0.80, 0.0),
       29: new THREE.Vector3(0.11, -0.85, -0.04),
-      31: new THREE.Vector3(0.11, -0.74, 0.13), // dorsiflexed left foot
+      31: new THREE.Vector3(0.11, -0.74, 0.13),
       28: new THREE.Vector3(-0.11, -0.80, 0.0),
       30: new THREE.Vector3(-0.11, -0.80, -0.05),
-      32: new THREE.Vector3(-0.11, -0.94, 0.10), // plantarflexed right foot
+      32: new THREE.Vector3(-0.11, -0.94, 0.10),
     },
   });
 
@@ -498,7 +492,7 @@ test('AC1: Boundary poses produce finite unit quaternions, zero NaN/Inf, and ind
     assertFiniteUnitQuats(actor, sc.name);
   }
 
-  // Verify independent joint freedom actually triggers non-identity rotations on the newly freed joints!
+
   {
     const aYaw = makeFreshActor();
     const scBend = scenarios.find((s) => s.name === 'yaw90_forward100');
@@ -518,9 +512,10 @@ test('AC1: Boundary poses produce finite unit quaternions, zero NaN/Inf, and ind
     const scExt = scenarios.find((s) => s.name === 'wrist_ankle_flexion');
     const lmExt = buildSyntheticLandmarks(scExt.pts);
     solveSingleActorPose(aExt, lmExt.wlm, lmExt.lm2d, { alpha: 1.0, snapInstant: true, zScale: 1.0 });
-    assert.ok(aExt.quats.leftHand.angleTo(ID_QUAT) > 0.15, 'leftHand should articulate on wrist flexion');
-    assert.ok(aExt.quats.leftFoot.angleTo(ID_QUAT) > 0.10, 'leftFoot should articulate on dorsiflexion');
-    assert.ok(aExt.quats.rightFoot.angleTo(ID_QUAT) > 0.10, 'rightFoot should articulate on plantarflexion');
+    assert.ok(aExt.quats.leftHand.angleTo(ID_QUAT) < 1e-4, 'leftHand is locked to identity for R15 block mesh');
+    assert.ok(aExt.quats.rightHand.angleTo(ID_QUAT) < 1e-4, 'rightHand is locked to identity for R15 block mesh');
+    assert.ok(aExt.quats.leftFoot.angleTo(ID_QUAT) < 1e-4, 'leftFoot is locked to identity for R15 block mesh');
+    assert.ok(aExt.quats.rightFoot.angleTo(ID_QUAT) < 1e-4, 'rightFoot is locked to identity for R15 block mesh');
 
     const aClav = makeFreshActor();
     const scClav = scenarios.find((s) => s.name === 'clavicle_shrug_cross_body');
@@ -542,7 +537,7 @@ test('AC1: Boundary poses produce finite unit quaternions, zero NaN/Inf, and ind
 });
 
 test('AC1: Smooth +/-130 deg pitch sweep across +/-90 deg has zero gimbal jumps (< 25 deg per 5 deg step)', () => {
-  // Sweep torso pitch across -130 deg .. +130 deg in 5 deg steps
+
   const actorTorso = makeFreshActor();
   let prevLower = null;
   let prevMid = null;
@@ -571,7 +566,7 @@ test('AC1: Smooth +/-130 deg pitch sweep across +/-90 deg has zero gimbal jumps 
     prevUpper = actorTorso.quats.upperTorso.clone();
   }
 
-  // Sweep left arm forward from -170 deg (overhead) through horizontal to +20 deg
+
   const actorArm = makeFreshActor();
   let prevLUA = null;
   let maxArmStep = 0;
@@ -600,7 +595,7 @@ test('AC1: Smooth +/-130 deg pitch sweep across +/-90 deg has zero gimbal jumps 
 test('AC2: New solver achieves >= 40% error reduction vs legacy baseline and < 8 deg mean limb error', () => {
   const dataset = [];
 
-  // Pose 1: Overhead reach (175 deg up, slightly forward in Z)
+
   {
     const lSh = new THREE.Vector3(0.20, 0.52, 0.0);
     const lEl = new THREE.Vector3(0.20, 0.80, 0.06);
@@ -629,7 +624,7 @@ test('AC2: New solver achieves >= 40% error reduction vs legacy baseline and < 8
     });
   }
 
-  // Pose 2: Deep squat (140 deg knee bend + torso pitch)
+
   {
     const lHip = new THREE.Vector3(0.12, 0.0, 0.0);
     const rHip = new THREE.Vector3(-0.12, 0.0, 0.0);
@@ -663,7 +658,7 @@ test('AC2: New solver achieves >= 40% error reduction vs legacy baseline and < 8
     });
   }
 
-  // Pose 3: 110 deg torso twist + cross-body reach
+
   {
     const rot110 = new THREE.Quaternion().setFromAxisAngle(UP_VEC, THREE.MathUtils.degToRad(110));
     const lSh = new THREE.Vector3(0.20, 0.52, 0).applyQuaternion(rot110);
@@ -685,13 +680,13 @@ test('AC2: New solver achieves >= 40% error reduction vs legacy baseline and < 8
       targets: {
         leftUpperArm: lEl.clone().sub(lSh),
         leftLowerArm: lWr.clone().sub(lEl),
-        head: headFwd, // tested via +Z forward axis
+        head: headFwd,
       },
       forwardKeys: new Set(['head']),
     });
   }
 
-  // Pose 4: Wrist & ankle articulation
+
   {
     const lSh = new THREE.Vector3(0.20, 0.52, 0);
     const lEl = new THREE.Vector3(0.22, 0.26, 0.06);
@@ -716,7 +711,7 @@ test('AC2: New solver achieves >= 40% error reduction vs legacy baseline and < 8
     });
   }
 
-  // Pose 5: Side-profile high kick (90 deg yaw)
+
   {
     const rot90 = new THREE.Quaternion().setFromAxisAngle(UP_VEC, Math.PI / 2);
     const lHip = new THREE.Vector3(0.11, 0, 0).applyQuaternion(rot90);
@@ -884,12 +879,12 @@ test('AC5: generateRobloxLuaScriptFromPayload emits complete R15 Pose hierarchy 
     RightFoot: 'RightLowerLeg',
   };
 
-  // Parse Pose parent-child wiring from the generated Luau helper calls / Pose assignments
-  // Supports `makePose("PartName", ..., parentVar)` or explicit `.Name = "PartName"` + `.Parent = ...`
+
+
   const varToName = { hrp: 'HumanoidRootPart' };
   const detectedParents = {};
 
-  // Match pattern: local <var> = makePose("<PartName>", <expr>, <parentVar>[, <pos>])
+
   const makePoseRegex = /(?:local\s+(\w+)\s*=\s*)?makePose\(\s*"([^"]+)"\s*,[^,]+,\s*(\w+)(?:\s*,[^)]+)?\)/g;
   for (const m of lua.matchAll(makePoseRegex)) {
     const [, varName, partName, parentVar] = m;
@@ -909,7 +904,7 @@ test('AC5: generateRobloxLuaScriptFromPayload emits complete R15 Pose hierarchy 
   }
   assert.equal(Object.keys(detectedParents).length, 15, 'Expected all 15 R15 child Pose nodes wired');
 
-  // Verify no NaN/Infinity and all numeric literals in frame rows / CFrames are finite
+
   assert.ok(!/\b(NaN|Infinity|undefined|null)\b/.test(lua), 'Lua script contains invalid numeric literal (NaN/Infinity/undefined/null)');
   const numMatches = lua.match(/CFrame\.(?:new|Angles)\(([^)]+)\)/g) || [];
   assert.ok(numMatches.length > 0, 'Expected CFrame.new or CFrame.Angles constructors in Lua');
@@ -918,10 +913,10 @@ test('AC5: generateRobloxLuaScriptFromPayload emits complete R15 Pose hierarchy 
   }
 });
 
-// =========================================================================
-// PHASE 2 & 3 TESTS: rig_config.json, SMPL -> R15 Retargeting,
-// Temporal Pole Continuity, Soft Arm Humanize, and JS Quaternion One-Euro
-// =========================================================================
+
+
+
+
 
 test('Phase 3: rig_config.json single source of truth contract', () => {
   assert.ok(RIG_CONFIG && typeof RIG_CONFIG === 'object');
@@ -947,7 +942,7 @@ test('Phase 3: SMPL -> R15 Rotation-to-Rotation retargeting (T-pose, A-pose, ove
     );
   };
 
-  // 1. T-pose (all SMPL rotations = identity)
+
   {
     const actor = makeFreshActor();
     solveSingleActorPose(actor, null, null, { smplPose: { quats: {} }, snapInstant: true });
@@ -965,7 +960,7 @@ test('Phase 3: SMPL -> R15 Rotation-to-Rotation retargeting (T-pose, A-pose, ove
     checkDir(fk, 'rightUpperLeg', DOWN_VEC, new THREE.Vector3(0, -1, 0), 1.0, 'T-pose');
   }
 
-  // 2. A-pose (arms 45 deg down from horizontal)
+
   {
     const actor = makeFreshActor();
     solveSingleActorFromSmpl(actor, {
@@ -980,7 +975,7 @@ test('Phase 3: SMPL -> R15 Rotation-to-Rotation retargeting (T-pose, A-pose, ove
     checkDir(fk, 'rightUpperArm', DOWN_VEC, new THREE.Vector3(-1, -1, 0).normalize(), 1.5, 'A-pose');
   }
 
-  // 3. Arms raised straight overhead
+
   {
     const actor = makeFreshActor();
     solveSingleActorFromSmpl(actor, {
@@ -997,7 +992,7 @@ test('Phase 3: SMPL -> R15 Rotation-to-Rotation retargeting (T-pose, A-pose, ove
     checkDir(fk, 'rightLowerArm', DOWN_VEC, new THREE.Vector3(0, 1, 0), 1.5, 'Overhead');
   }
 
-  // 4. Elbow bent 90 deg forward (from T-pose)
+
   {
     const actor = makeFreshActor();
     solveSingleActorFromSmpl(actor, {
@@ -1014,14 +1009,14 @@ test('Phase 3: SMPL -> R15 Rotation-to-Rotation retargeting (T-pose, A-pose, ove
     checkDir(fk, 'rightLowerArm', DOWN_VEC, new THREE.Vector3(0, 0, 1), 1.5, 'Elbow90');
   }
 
-  // 5. Squat (thighs forward 90 deg, knees bent 90 deg so shins point down)
+
   {
     const actor = makeFreshActor();
     const rotvecs = Array.from({ length: 24 }, () => [0, 0, 0]);
-    rotvecs[1] = [-Math.PI / 2, 0, 0]; // left_hip
-    rotvecs[2] = [-Math.PI / 2, 0, 0]; // right_hip
-    rotvecs[4] = [Math.PI / 2, 0, 0];  // left_knee
-    rotvecs[5] = [Math.PI / 2, 0, 0];  // right_knee
+    rotvecs[1] = [-Math.PI / 2, 0, 0];
+    rotvecs[2] = [-Math.PI / 2, 0, 0];
+    rotvecs[4] = [Math.PI / 2, 0, 0];
+    rotvecs[5] = [Math.PI / 2, 0, 0];
     solveSingleActorFromSmpl(actor, { rotvecs, transl: [0, -0.35, 0] }, { snapInstant: true });
     assertFiniteUnitQuats(actor, 'smpl_squat');
     const fk = computeFkWorldQuats(actor.quats);
@@ -1037,7 +1032,7 @@ test('Phase 3: aimWithPole temporal pole-vector continuity near collinear singul
   const prevPole = new THREE.Vector3(0, 0, 1);
   let prevQ = aimWithPole(DOWN_VEC, targetDir, new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, -0.8, 0.6), prevPole);
 
-  // Sweep noisy pole right through collinearity with targetDir (from +Z to -Z near (0,-1,0))
+
   const noisyPoles = [
     new THREE.Vector3(0, -0.96, 0.25),
     new THREE.Vector3(0, -0.99, 0.08),
@@ -1055,7 +1050,7 @@ test('Phase 3: aimWithPole temporal pole-vector continuity near collinear singul
 });
 
 test('Phase 3: arm_humanize bypasses SMPL and applies soft torso push-out only for keypoints3d', () => {
-  // 1. SMPL source is bypassed completely
+
   const smplActor = makeFreshActor();
   solveSingleActorFromSmpl(smplActor, { quats: {} }, { snapInstant: true });
   const beforeQ = smplActor.quats.leftUpperArm.clone();
@@ -1064,10 +1059,10 @@ test('Phase 3: arm_humanize bypasses SMPL and applies soft torso push-out only f
   assert.equal(repSmpl.left, 'smpl_bypass');
   assert.ok(smplActor.quats.leftUpperArm.angleTo(beforeQ) < 1e-6);
 
-  // 2. Penetrating keypoints3d arm is pushed softly out of torso without NaN
+
   const kpActor = makeFreshActor();
   kpActor.poseSource = 'keypoints3d';
-  // Rotate left upper arm inward across chest
+
   kpActor.quats.leftUpperArm = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -0.95);
   kpActor.quats.leftLowerArm = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -0.4);
   const repKp = humanizeActorArms(kpActor);
@@ -1081,7 +1076,7 @@ test('Phase 2 (JS): QuaternionOneEuroFilter crosses +/-pi with sign flips withou
   const dt = 1 / 30;
   let prev = null;
   for (let i = 0; i < 120; i++) {
-    const ang = (i / 30) * Math.PI; // 6 deg/frame across +/-pi
+    const ang = (i / 30) * Math.PI;
     const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), ang);
     if (i % 5 === 0) q.set(-q.x, -q.y, -q.z, -q.w);
     const out = flt.filter(q, i * dt);
@@ -1094,21 +1089,21 @@ test('Phase 2 (JS): QuaternionOneEuroFilter crosses +/-pi with sign flips withou
 });
 
 test('Phase 3 regression: flat 69-float SMPL body_pose, non-unit aimWithPole poleDir, and cross-body arm_humanize clearance', () => {
-  // 1. Flat 69-float SMPL body_pose (23 * 3 axis-angle)
+
   const flat69 = new Array(69).fill(0);
-  flat69[0] = -Math.PI / 2; // left_hip forward 90 deg
-  flat69[9] = Math.PI / 2;  // left_knee back 90 deg (index 3 in 23-joint body_pose -> joint 4)
+  flat69[0] = -Math.PI / 2;
+  flat69[9] = Math.PI / 2;
   const res69 = retargetSmplToR15({ body_pose: flat69 });
   const legAng = THREE.MathUtils.radToDeg(res69.quats.leftUpperLeg.angleTo(ID_QUAT));
   assert.ok(Math.abs(legAng - 90.0) < 1.5, `Expected 90deg leftUpperLeg from flat 69-float body_pose, got ${legAng.toFixed(2)}deg`);
 
-  // 2. aimWithPole scale-invariance: short perpendicular poleDir must not wrongly trigger collinearity blend
+
   const qWithPrev = aimWithPole(DOWN_VEC, new THREE.Vector3(0, -1, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(0.15, 0, 0), new THREE.Vector3(0, 0, 1));
   const qNoPrev = aimWithPole(DOWN_VEC, new THREE.Vector3(0, -1, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(0.15, 0, 0), null);
   const scaleErr = THREE.MathUtils.radToDeg(qWithPrev.angleTo(qNoPrev));
   assert.ok(scaleErr < 1e-3, `aimWithPole non-unit perpendicular poleDir drifted by ${scaleErr.toFixed(3)}deg`);
 
-  // 3. Cross-body arm where elbow/forearm penetrates torso while wrist is outside ellipsoid
+
   const kpActor = makeFreshActor();
   kpActor.poseSource = 'keypoints3d';
   kpActor.quats.leftUpperArm = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -0.95);

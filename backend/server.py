@@ -12,25 +12,31 @@ import time
 import urllib.parse
 import uuid
 import zipfile
+import sys
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 import cv2
 import numpy as np
 import onnxruntime as ort
 from PIL import Image, ImageSequence
 
-from actor_tracker import MultiActorTracker, detect_with_scores, filter_valid_detections
-from depth_curriculum import EXPERIMENTAL_DEPTH_FUSION_DEFAULT, absorb_depth_clip, depth_cfg_for_scan
-from depth_fusion import DepthAnythingV2Engine
-from mocap_schema import SCHEMA_VERSION, attach_mocap_v2_to_frames, normalize_to_mocap_v2
-from rsi_engine import VIDEO_STYLES, build_rig_signals_sequence, classify_video_profile, learn_from_user_fix, load_rsi_memory, run_rsi_refinement, save_rsi_memory
-from smpl_engine import DEFAULT_SMPL_ENGINE, get_smpl_engine_status
-from smpl_loader import apply_rtmw3d_motion_options, parse_import_request
+from backend.vision.actor_tracker import MultiActorTracker, detect_with_scores, filter_valid_detections
+from backend.vision.depth_curriculum import EXPERIMENTAL_DEPTH_FUSION_DEFAULT, absorb_depth_clip, depth_cfg_for_scan
+from backend.vision.depth_fusion import DepthAnythingV2Engine
+from backend.motion.mocap_schema import SCHEMA_VERSION, attach_mocap_v2_to_frames, normalize_to_mocap_v2
+from backend.motion.rsi_engine import VIDEO_STYLES, build_rig_signals_sequence, classify_video_profile, learn_from_user_fix, load_rsi_memory, run_rsi_refinement, save_rsi_memory
+from backend.motion.smpl_engine import DEFAULT_SMPL_ENGINE, get_smpl_engine_status
+from backend.motion.smpl_loader import apply_rtmw3d_motion_options, parse_import_request
 
 ort.set_default_logger_severity(3)
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
+FRONTEND_DIR = BASE_DIR / "frontend"
 ASSETS_DIR = BASE_DIR / "assets"
 WORKSPACE_DIR = BASE_DIR / "workspace_data"
 AI_MEM_DIR = WORKSPACE_DIR / "01_ai_memory"
@@ -59,7 +65,7 @@ def find_blender() -> Path:
         root = os.environ.get(root_var)
         if not root:
             continue
-        # Blender Foundation\Blender 4.2, Blender 5.3 ... -> ưu tiên bản mới nhất.
+
         installs = sorted(
             (Path(root) / "Blender Foundation").glob("Blender*/blender.exe"),
             key=lambda exe: [int(n) for n in re.findall(r"\d+", exe.parent.name)],
@@ -81,9 +87,9 @@ if DATA_FILE.exists():
     except Exception:
         LATEST_MOCAP = None
 
-# ============================================================
-# RTX 3050 GPU DIRECTML ACCELERATED RTMW3D-X ENGINE (v6.0)
-# ============================================================
+
+
+
 RTM_LOCK = threading.Lock()
 RTM_INFER_LOCK = threading.Lock()
 GPU_INFER_LOCK = RTM_INFER_LOCK
@@ -128,19 +134,19 @@ def list_dxgi_adapters():
         idx = 0
         while True:
             adapter = ctypes.c_void_p()
-            # IDXGIFactory1::EnumAdapters1 (vtable 12); hết card thì trả DXGI_ERROR_NOT_FOUND.
+
             if _vcall(factory, 12, ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p))(factory, idx, ctypes.byref(adapter)) != 0:
                 break
             try:
                 desc = _AdapterDesc1()
-                # IDXGIAdapter1::GetDesc1 (vtable 10)
+
                 if _vcall(adapter, 10, ctypes.POINTER(_AdapterDesc1))(adapter, ctypes.byref(desc)) == 0:
                     adapters.append((idx, desc.Description, int(desc.DedicatedVideoMemory), bool(desc.Flags & 2)))
             finally:
-                _vcall(adapter, 2)(adapter)  # Release
+                _vcall(adapter, 2)(adapter)
             idx += 1
     finally:
-        _vcall(factory, 2)(factory)  # Release
+        _vcall(factory, 2)(factory)
     return adapters
 
 _GPU_PICK = None
@@ -163,7 +169,7 @@ def pick_best_dml_device():
             adapters = []
         for idx, name, vram, is_sw in adapters:
             print(f"[GPU] DXGI #{idx}: {name} | VRAM rieng {vram // (1024 * 1024)} MB{' | phan mem' if is_sw else ''}")
-        # Không lấy card tích hợp khi có RTX. VRAM chỉ dùng để phá hòa nếu có nhiều card NVIDIA.
+
         hardware = [a for a in adapters if not a[3]]
         discrete = [a for a in hardware if _is_rtx_or_nvidia(a[1])]
         pool = discrete or hardware
@@ -266,7 +272,7 @@ def get_rtmw3d_models():
             RTM_DEVICE_LABEL = "NVIDIA CUDA GPU"
         elif use_dml:
             dev_id, gpu_name = pick_best_dml_device()
-            # Monkey-patch rtmlib BaseTool provider lookup so it loads directly onto the RTX GPU once!
+
             from rtmlib.tools import base as rtm_base
 
             rtm_base.RTMLIB_SETTINGS["onnxruntime"]["dml_best"] = (
@@ -285,7 +291,7 @@ def get_rtmw3d_models():
             finally:
                 ort.InferenceSession = orig_sess
 
-            # Warmup once on RTX GPU under GPU_INFER_LOCK so first user request is instant & TDR-safe!
+
             with GPU_INFER_LOCK:
                 det.session.run(None, {det.session.get_inputs()[0].name: np.zeros((1, 3, 640, 640), dtype=np.float32)})
                 pose.session.run(None, {pose.session.get_inputs()[0].name: np.zeros((1, 3, 384, 288), dtype=np.float32)})
@@ -353,36 +359,36 @@ def convert_blend_to_glb(blend_path: Path):
         pass
     return glb_path if glb_path.exists() else None
 
-# Map COCO-WholeBody-133 indices from RTMW3D-X -> MediaPipe-33 sparse landmark format.
-# Includes eyes (1->2, 2->5), feet (17,19,20,22), and hands (95,96,108,116,117,129 -> 17..22).
+
+
 COCO_TO_MP = {
-    0: 0,    # nose
-    1: 2,    # left_eye
-    2: 5,    # right_eye
-    3: 7,    # left_ear
-    4: 8,    # right_ear
-    5: 11,   # left_shoulder
-    6: 12,   # right_shoulder
-    7: 13,   # left_elbow
-    8: 14,   # right_elbow
-    9: 15,   # left_wrist
-    10: 16,  # right_wrist
-    11: 23,  # left_hip
-    12: 24,  # right_hip
-    13: 25,  # left_knee
-    14: 26,  # right_knee
-    15: 27,  # left_ankle
-    16: 28,  # right_ankle
-    17: 31,  # left_big_toe -> MP left foot index
-    19: 29,  # left_heel
-    20: 32,  # right_big_toe -> MP right foot index
-    22: 30,  # right_heel
-    108: 17, # left_pinky1 -> MP left pinky
-    129: 18, # right_pinky1 -> MP right pinky
-    96: 19,  # left_forefinger1 -> MP left index
-    117: 20, # right_forefinger1 -> MP right index
-    95: 21,  # left_thumb4 -> MP left thumb
-    116: 22, # right_thumb4 -> MP right thumb
+    0: 0,
+    1: 2,
+    2: 5,
+    3: 7,
+    4: 8,
+    5: 11,
+    6: 12,
+    7: 13,
+    8: 14,
+    9: 15,
+    10: 16,
+    11: 23,
+    12: 24,
+    13: 25,
+    14: 26,
+    15: 27,
+    16: 28,
+    17: 31,
+    19: 29,
+    20: 32,
+    22: 30,
+    108: 17,
+    129: 18,
+    96: 19,
+    117: 20,
+    95: 21,
+    116: 22,
 }
 
 def filter_valid_bboxes(bboxes, w, h, max_actors=4):
@@ -422,7 +428,7 @@ def run_rtmw3d_on_bgr(
     if h == 0 or w == 0:
         return [], [], []
 
-    # Downscale >960px frames to accelerate OpenCV affine preprocessing with zero AI loss
+
     work = bgr_img
     if w > 960:
         sc_w = 960.0 / float(w)
@@ -458,7 +464,7 @@ def run_rtmw3d_on_bgr(
             good_boxes = filter_valid_bboxes(raw_boxes, ww, wh, max_actors=max_actors)
             tracked_ids = list(range(len(good_boxes)))
 
-        # CRITICAL FIX: Never call pose_model when YOLOX finds 0 people (prevents flower/ship hallucinations!)
+
         if not good_boxes:
             return [], [], []
 
@@ -467,20 +473,20 @@ def run_rtmw3d_on_bgr(
     if kp3d is None or len(kp3d) == 0:
         return [], [], []
 
-    # Validate each person via TOP-6 visible body joints so bust/medium anime shots are NEVER dropped!
+
     persons = []
     for p_idx in range(len(kp3d)):
         body = scores[p_idx][:17]
         top6 = float(np.mean(np.sort(body)[-6:]))
         vis_n = int(np.sum(body >= 0.34))
-        # Also require at least 1 shoulder or torso joint OR clear head/arms
+
         upper_vis = int(np.sum(body[:11] >= 0.34))
         if top6 < 0.40 or vis_n < 4 or upper_vis < 3:
             continue
         aid = tracked_ids[p_idx] if p_idx < len(tracked_ids) else p_idx
         persons.append((top6, p_idx, aid))
     if tracker is not None:
-        # Preserve stable tracker actor_id ordering across frames
+
         persons.sort(key=lambda x: x[2])
     else:
         persons.sort(key=lambda x: x[0], reverse=True)
@@ -494,8 +500,8 @@ def run_rtmw3d_on_bgr(
         w33 = [{"x": 0.0, "y": 0.0, "z": 0.0, "visibility": 0.0, "confidence": 0.0} for _ in range(33)]
         l33 = [{"x": 0.5, "y": 0.5, "z": 0.0, "visibility": 0.0, "confidence": 0.0} for _ in range(33)]
 
-        # Compute exact pixel-to-meter scale from 2D image coordinates so straight/tilted angles
-        # match the video 100.0% with ZERO crop-aspect distortion!
+
+
         sc_arr = scores[p_idx]
         k2_arr = kp2d[p_idx]
         if sc_arr[5] >= 0.30 and sc_arr[6] >= 0.30 and sc_arr[11] >= 0.30 and sc_arr[12] >= 0.30:
@@ -516,8 +522,8 @@ def run_rtmw3d_on_bgr(
             ref_px = max(float(wh) * 0.25, 32.0)
             origin_x, origin_y = float(ww) * 0.5, float(wh) * 0.5
 
-        px_per_meter = ref_px / 0.52  # Human torso = 0.52m (isotropic 1:1 with z3 meters!)
-        # Anchor z3 relative to shoulder/hip torso center so z3 noise doesn't drift
+        px_per_meter = ref_px / 0.52
+
         torso_c_idxs = [ci for ci in (5, 6, 11, 12) if sc_arr[ci] >= 0.30]
         z_center = float(np.mean([kp3d[p_idx][ci][2] for ci in torso_c_idxs])) if torso_c_idxs else 0.0
 
@@ -548,7 +554,7 @@ def run_rtmw3d_on_bgr(
                 "visibility": round(sc, 3),
                 "confidence": round(sc, 4),
             }
-        # Blend big + little toe into the foot-index slot preserving confidence and Z without hard dropping low-conf feet
+
         for mp_idx, srcs in ((31, (17, 18)), (32, (20, 21))):
             acc = []
             for c_idx in srcs:
@@ -779,7 +785,7 @@ def analyze_media_bytes(
             decode_thread.start()
         finally:
             try:
-                pass  # unlinked after GPU grab thread finishes
+                pass
             except Exception:
                 pass
 
@@ -832,8 +838,8 @@ def analyze_media_bytes(
             prev_tiny = tiny
             prev_hist = cur_hist
 
-            # For multi-actor scenes (>1 tracked box), run full YOLOX every frame so crossing trajectories
-            # feed fresh detections into MultiActorTracker without stale cached boxes.
+
+
             use_cached = (
                 fast_track
                 and (not is_cut)
@@ -844,8 +850,8 @@ def analyze_media_bytes(
             )
             frame_actor_ids: list[int] = []
             if use_cached:
-                # Validate cached bbox with pose_model FIRST before advancing tracker so a fallback
-                # to full YOLOX never double-steps Kalman prediction on the same frame.
+
+
                 w_list, l_list, next_boxes = run_rtmw3d_on_bgr(
                     det_model,
                     pose_model,
@@ -926,8 +932,8 @@ def analyze_media_bytes(
         raise decode_err["err"]
     total_n = len(frames_bgr)
 
-    # --- OPTIONAL AUXILIARY DEPTH SEPARATION (actor_z_sep) / EXPERIMENTAL DEPTH FUSION ---
-    # Phase 1: experimental_depth_fusion defaults to False; depth map is NOT used to flip per-joint Z signs.
+
+
     depth_cfg = None
     run_depth_pass = bool(use_depth or experimental_depth_fusion)
     if run_depth_pass and DEPTH_ENGINE is not None and DEPTH_ENGINE.ready and detected_count > 0:
@@ -945,7 +951,7 @@ def analyze_media_bytes(
             experimental_depth_fusion=bool(experimental_depth_fusion),
         )
 
-    # --- CLOSED-LOOP RECURSIVE SELF-IMPROVEMENT (4 PASSES) ---
+
     rsi_summary = None
     if use_rsi and len(results) >= 2 and detected_count > 0:
         if progress_cb:
@@ -994,7 +1000,7 @@ def analyze_media_bytes(
         if rsi_summary is not None:
             rsi_summary["depth_learn"] = depth_learn
 
-    # Attach unified mocap_v2 per-frame/per-actor intermediate schema (backward-compatible with worldLandmarks)
+
     eff_fps = float(target_fps) if (target_fps and target_fps > 0) else 24.0
     if len(timestamps) >= 2:
         span_t = float(timestamps[-1] - timestamps[0])
@@ -1002,7 +1008,7 @@ def analyze_media_bytes(
             eff_fps = (len(timestamps) - 1) / span_t
     attach_mocap_v2_to_frames(results, fps=eff_fps)
 
-    # Guarantee crisp preview JPEGs on 5 evenly-spaced detected frames for exact diagnostic snapshots!
+
     if media_kind == "video" and detected_indices:
         k = min(5, len(detected_indices))
         for s in range(k):
@@ -1043,11 +1049,19 @@ def analyze_media_bytes(
 
 class MocapBridgeHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=str(BASE_DIR), **kwargs)
+        super().__init__(*args, directory=str(FRONTEND_DIR), **kwargs)
+
+    def translate_path(self, path):
+        parsed = urllib.parse.urlparse(path)
+        req_path = urllib.parse.unquote(parsed.path)
+        if req_path == "/rig_config.json" or req_path.startswith(("/vendor/", "/assets/", "/workspace_data/")):
+            rel = req_path.lstrip("/")
+            return str((BASE_DIR / rel).resolve())
+        return super().translate_path(path)
 
     def end_headers(self):
-        # Không gửi Access-Control-Allow-Origin: trang studio cùng origin với server nên không cần CORS,
-        # và trang web lạ không được đọc hay gọi API cục bộ này.
+
+
         self.send_header("Cache-Control", "no-store")
         super().end_headers()
 
@@ -1058,12 +1072,12 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
     def _reject_foreign_request(self, is_post: bool) -> bool:
         """Chặn request không đến từ chính trang studio. Trả True nếu đã gửi lỗi."""
         allowed = self._allowed_hosts()
-        # Chặn DNS rebinding: tên miền lạ trỏ về 127.0.0.1 vẫn mang Host của nó.
+
         host = (self.headers.get("Host") or "").strip().lower()
         if host not in allowed:
             self.send_error(403, "Host not allowed")
             return True
-        # Trình duyệt luôn gửi Origin khi trang khác origin gọi tới (kể cả localhost cổng khác).
+
         origin = self.headers.get("Origin")
         if origin is not None and origin.strip().lower() not in {f"http://{h}" for h in allowed}:
             self.send_error(403, "Origin not allowed")
@@ -1073,8 +1087,8 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
             if fetch_site is not None and fetch_site not in ("same-origin", "none"):
                 self.send_error(403, "Cross-site request blocked")
                 return True
-            # Chỉ nhận JSON hoặc file nhị phân: hai kiểu này buộc trình duyệt gửi preflight (bị chặn ở trên),
-            # nên form HTML hay text/plain từ trang khác không lọt qua được.
+
+
             ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
             if ctype not in ("application/json", "application/octet-stream"):
                 self.send_error(415, "Content-Type must be application/json or application/octet-stream")
@@ -1082,7 +1096,7 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
         return False
 
     def do_OPTIONS(self):
-        # Không trả lời preflight CORS: mọi request khác origin đều bị trình duyệt chặn.
+
         self.send_error(403, "CORS not allowed")
 
     def do_GET(self):
@@ -1278,7 +1292,7 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
             try:
                 ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
                 if ctype == "application/octet-stream":
-                    # Body là nguyên file video, tham số nằm trên query string: không phình base64.
+
                     payload = {k: v[-1] for k, v in urllib.parse.parse_qs(post_url.query).items()}
                     raw_bytes = raw
                 else:
@@ -1307,7 +1321,7 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
                 raw_beta = payload.get("one_euro_beta")
                 one_euro_beta = float(raw_beta) if raw_beta not in (None, "") else None
                 foot_lock_ik = _as_flag(payload.get("foot_lock_ik", True))
-                # "auto" hoặc giá trị lạ -> để server tự đoán kiểu video.
+
                 video_style = str(payload.get("video_style") or "auto").strip().upper()
                 video_style = video_style if video_style in VIDEO_STYLES else None
 
@@ -1566,7 +1580,7 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
                     return
                 if out_blend.exists():
                     out_blend.unlink(missing_ok=True)
-                # Step 1: Build exact .blend file reliably in headless Blender 5.3 (~2-3s)
+
                 subprocess.Popen(
                     [str(BLENDER_LAUNCHER), "-b", "-P", str(out_py)],
                     stdout=subprocess.DEVNULL,
@@ -1579,12 +1593,12 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
                         ready = True
                         break
                     time.sleep(0.25)
-                # Step 2: Open the .blend via Windows ShellExecute (same as double-clicking in Explorer!)
+
                 if ready:
                     os.startfile(str(out_blend))
                     self._send_json({"ok": True, "blend_path": str(out_blend), "script_path": str(out_py)})
                 else:
-                    # Fallback direct GUI launch via cmd start
+
                     subprocess.Popen(
                         ["cmd", "/c", "start", "", str(BLENDER_LAUNCHER), "--python", str(out_py)],
                         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
@@ -1842,7 +1856,7 @@ def _run_gemini_vision_learn(pkg_name: str, pkg_dir: Path, pkg_doc: dict, saved_
         "fixes": studio_fixes,
     }
     (pkg_dir / "fixes.json").write_text(json.dumps(fixes_doc, ensure_ascii=False, indent=2), encoding="utf-8")
-    # Học vào bộ nhớ RSI
+
     mem = load_rsi_memory(RSI_MEMORY_FILE)
     lessons = mem.setdefault("vision_lessons", [])
     lessons.append({

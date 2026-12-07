@@ -1,4 +1,4 @@
-import * as THREE from './vendor/three/build/three.module.js';
+import * as THREE from '../../vendor/three/build/three.module.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -159,12 +159,12 @@ export class QuaternionOneEuroFilter {
       : (rawDt >= 1e-4 ? rawDt : 1 / 30);
     this._tPrev = t;
 
-    // Mandatory hemisphere continuity check before SLERP
+
     if (this._qHat.dot(q) < 0) {
       q.set(-q.x, -q.y, -q.z, -q.w);
     }
 
-    // Relative rotation angular velocity on SO(3)
+
     const qRel = this._qHat.clone().invert().multiply(q).normalize();
     if (qRel.w < 0) qRel.set(-qRel.x, -qRel.y, -qRel.z, -qRel.w);
     const vNorm = Math.hypot(qRel.x, qRel.y, qRel.z);

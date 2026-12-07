@@ -30,8 +30,8 @@ from typing import Any, Callable
 
 import numpy as np
 
-from mocap_schema import SCHEMA_VERSION, validate_mocap_v2
-from smpl_loader import (
+from backend.motion.mocap_schema import SCHEMA_VERSION, validate_mocap_v2
+from backend.motion.smpl_loader import (
     SMPL_24_NAMES,
     get_smpl_capabilities,
     load_smpl_bytes,
@@ -86,7 +86,7 @@ def _to_numpy_or_plain(val: Any) -> Any:
         return val
     if isinstance(val, np.ndarray):
         return val
-    # Support PyTorch / JAX / CuPy tensors without importing torch
+
     if hasattr(val, "detach") and callable(val.detach):
         try:
             t = val.detach()
@@ -111,18 +111,18 @@ def _flatten_raw_smpl_dict(raw_out: dict[str, Any]) -> dict[str, Any]:
     """
     flat: dict[str, Any] = {}
     nested_priority = ("smpl_params_global", "global", "world", "smpl_params", "pred_smpl_params_global")
-    # Pass 1: direct top-level non-dict entries
+
     for k, v in raw_out.items():
         if not isinstance(v, dict):
             flat[str(k)] = _to_numpy_or_plain(v)
-    # Pass 2: high-priority global nested dicts first
+
     for pk in nested_priority:
         sub = raw_out.get(pk)
         if isinstance(sub, dict):
             for sk, sv in sub.items():
                 if not isinstance(sv, dict):
                     flat.setdefault(str(sk), _to_numpy_or_plain(sv))
-    # Pass 3: any other nested dicts (e.g. incam fallback or auxiliary outputs)
+
     for k, v in raw_out.items():
         if isinstance(v, dict) and k not in nested_priority:
             for sk, sv in v.items():
@@ -145,7 +145,7 @@ def _pack_raw_dict_to_mocap_v2(
     or JSON-serializable dicts) through `load_smpl_bytes` so all 24 joints, root_translation,
     foot_contact, and One-Euro filtering conform to `mocap_v2`.
     """
-    # If already normalized mocap_v2 with frames, validate & enrich
+
     if (
         isinstance(raw_out, dict)
         and raw_out.get("schema_version") == SCHEMA_VERSION
@@ -159,7 +159,7 @@ def _pack_raw_dict_to_mocap_v2(
             res["source_mode"] = "cinema_smpl"
             return res
 
-    # Flatten nested dicts & convert tensors before checking for numpy payloads
+
     flat_out = _flatten_raw_smpl_dict(raw_out)
     has_np = any(isinstance(v, np.ndarray) for v in flat_out.values())
     if has_np:
@@ -210,7 +210,7 @@ class BaseSMPLAdapter:
     env_cmd_var: str = ""
 
     def __init__(self, runner: Callable[..., dict[str, Any] | Path | str] | None = None):
-        # Optional injectable runner(video_path, fps=..., out_dir=...) for testing or custom integration
+
         self._runner = runner
 
     def is_available(self) -> bool:
@@ -227,7 +227,7 @@ class BaseSMPLAdapter:
 
         def _fmt_path(placeholder: str, p: Path) -> str:
             s = str(p)
-            # Quote paths containing whitespace unless the user template already quoted the placeholder
+
             if any(ch.isspace() for ch in s) and (f'"{placeholder}"' not in cmd_tpl and f"'{placeholder}'" not in cmd_tpl):
                 return f'"{s}"'
             return s
@@ -243,7 +243,7 @@ class BaseSMPLAdapter:
             raise RuntimeError(f"{self.name.upper()} exited with code {cp.returncode}: {(cp.stderr or cp.stdout)[-400:]}")
         if out_npz.is_file():
             return out_npz
-        # Search output directory for emitted .npz or .json
+
         for pat in ("*.npz", "*.json"):
             cands = sorted(out_dir.rglob(pat), key=lambda p: p.stat().st_mtime, reverse=True)
             if cands:
@@ -311,7 +311,7 @@ class GVHMRAdapter(BaseSMPLAdapter):
     env_cmd_var = "GVHMR_CMD"
 
     def _run_native_python(self, video_path: Path, out_dir: Path, fps: float) -> dict[str, Any] | Path:
-        # Try official GVHMR / hmr4d Python entry points when installed in a CUDA environment
+
         for mod_name in ("gvhmr", "hmr4d"):
             if importlib.util.find_spec(mod_name) is not None:
                 mod = __import__(mod_name)
@@ -357,7 +357,7 @@ class SMPLEngine:
 
     def get_status(self, force_refresh: bool = False) -> dict[str, Any]:
         status = _detect_backends(force_refresh=force_refresh)
-        # Reflect injected test/custom adapters as well
+
         g_ready = self.gvhmr.is_available()
         w_ready = self.wham.is_available()
         status["backends"]["gvhmr"]["ready"] = g_ready
@@ -490,7 +490,7 @@ class SMPLEngine:
                 pass
 
 
-# Shared default engine instance
+
 DEFAULT_SMPL_ENGINE = SMPLEngine()
 
 

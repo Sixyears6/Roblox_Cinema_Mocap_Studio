@@ -1,5 +1,5 @@
-import * as THREE from './vendor/three/build/three.module.js';
-import rigConfig from './rig_config.json' with { type: 'json' };
+import * as THREE from '../../vendor/three/build/three.module.js';
+import rigConfig from '../../rig_config.json' with { type: 'json' };
 
 const ROBLOX_STUD_SCALE = rigConfig.ROBLOX_STUD_SCALE;
 const RIG_SCALE = rigConfig.RIG_SCALE;
@@ -496,7 +496,7 @@ export function generateRobloxLuaScriptFromPayload(payload = {}, sceneName = 'sc
     return new THREE.Quaternion(0, 0, 0, 1);
   };
 
-  // Conjugate Three.js quaternion (+X Left, +Y Up, +Z Front) by R_y(pi) -> Roblox R15 (-X Left, +Y Up, -Z Front)
+
   const toRobloxQuatArr = (q) => {
     const nq = sanitizeQuat(q);
     return [

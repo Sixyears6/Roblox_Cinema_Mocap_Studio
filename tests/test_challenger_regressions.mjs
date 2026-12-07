@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from '../vendor/three/build/three.module.js';
-import * as rigSolver from '../rig_solver.js';
+import * as rigSolver from '../frontend/solvers/rig_solver.js';
 
 const {
   JOINT_KEYS,
@@ -72,19 +72,19 @@ test('Singularity stress: primitives and pathological solver inputs produce fini
     assertUnitQuat(basisQuatFromLeftUp(d, d), 'basisQuatFromLeftUp');
   }
 
-  // Zero-length bones
+
   const aZero = createSkeletonHierarchy(THREE, 0);
   solveSingleActorPose(aZero, empty33(0, 0.95), empty33(0.5, 0.95), { snapInstant: true });
   for (const k of JOINT_KEYS) assertUnitQuat(aZero.quats[k], `zero.${k}`);
 
-  // NaN / Inf landmarks
+
   const aNan = createSkeletonHierarchy(THREE, 0);
   const nWlm = empty33(NaN, 0.95);
   const nLm2d = empty33(Infinity, 0.95);
   solveSingleActorPose(aNan, nWlm, nLm2d, { snapInstant: true, zScale: NaN, alpha: NaN });
   for (const k of JOINT_KEYS) assertUnitQuat(aNan.quats[k], `nan.${k}`);
 
-  // Corrupt rigSignals
+
   const aSig = createSkeletonHierarchy(THREE, 0);
   const { wlm, lm2d } = makePts();
   solveSingleActorPose(aSig, wlm, lm2d, {
@@ -103,7 +103,7 @@ test('Singularity stress: primitives and pathological solver inputs produce fini
 });
 
 test('360-degree continuous yaw spin, 100deg bend+90deg twist+overhead, and handstand 180deg', () => {
-  // Full 360 yaw spin
+
   const actor = createSkeletonHierarchy(THREE, 0);
   let prevWorld = null;
   for (let deg = 0; deg <= 360; deg += 5) {
@@ -139,7 +139,7 @@ test('360-degree continuous yaw spin, 100deg bend+90deg twist+overhead, and hand
     prevWorld = curWorld;
   }
 
-  // Compound 100deg forward bend + 90deg twist + overhead arms
+
   const qPelvis = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), THREE.MathUtils.degToRad(100));
   const qChest = qPelvis.clone().multiply(new THREE.Quaternion().setFromAxisAngle(UP_VEC, Math.PI / 2));
   const shMid = new THREE.Vector3(0, 0.52, 0).applyQuaternion(qPelvis);
@@ -163,7 +163,7 @@ test('360-degree continuous yaw spin, 100deg bend+90deg twist+overhead, and hand
   const uaErr = THREE.MathUtils.radToDeg(DOWN_VEC.clone().applyQuaternion(qUA).angleTo(chestUp));
   assert.ok(uaErr < 5, `Compound overhead arm aim err ${uaErr.toFixed(2)}deg`);
 
-  // Handstand 180deg
+
   const qHandstand = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
   const inv = (v) => new THREE.Vector3(...v).applyQuaternion(qHandstand).toArray();
   const aHS = createSkeletonHierarchy(THREE, 0);

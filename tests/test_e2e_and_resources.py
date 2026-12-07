@@ -24,7 +24,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-import server
+from backend import server
 
 EDGE_EXE = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
 
@@ -233,9 +233,9 @@ def _make_synthetic_person_clip(video_path: Path, n_frames: int = 36, w: int = 6
         for i in range(n_frames):
             img = np.full((h, w, 3), 40, dtype=np.uint8)
             cx = w // 2 + int(20 * np.sin(i * 0.2))
-            # Draw stylized stick/block human silhouette so detector/depth run on realistic contrast
-            cv2.circle(img, (cx, 75), 22, (220, 200, 185), -1)  # head
-            cv2.rectangle(img, (cx - 32, 100), (cx + 32, 200), (80, 140, 220), -1)  # torso
+
+            cv2.circle(img, (cx, 75), 22, (220, 200, 185), -1)
+            cv2.rectangle(img, (cx - 32, 100), (cx + 32, 200), (80, 140, 220), -1)
             arm_y = int(125 - 45 * np.sin(i * 0.25))
             cv2.line(img, (cx - 34, 110), (cx - 75, arm_y), (220, 200, 185), 14)
             cv2.line(img, (cx + 34, 110), (cx + 75, arm_y), (220, 200, 185), 14)
@@ -254,8 +254,8 @@ class TestE2EAndResources(unittest.TestCase):
         t_srv.start()
 
         try:
-            # Verify static assets serve cleanly with 200 OK
-            for rel in ("/index.html", "/app.js", "/rig_solver.js"):
+
+            for rel in ("/index.html", "/app.js", "/solvers/rig_solver.js", "/rig_config.json", "/vendor/three/build/three.module.js"):
                 url = f"http://127.0.0.1:{http_port}{rel}"
                 with urllib.request.urlopen(url, timeout=5) as resp:
                     self.assertEqual(resp.status, 200, f"GET {rel} returned {resp.status}")
@@ -306,7 +306,7 @@ class TestE2EAndResources(unittest.TestCase):
                     client.call("Page.navigate", {"url": f"http://127.0.0.1:{http_port}/index.html"})
                     client.pump_events(2.5)
 
-                    # Verify DOM & newly added #kfJointSel joint options + Three.js canvas + synthetic solver tick
+
                     eval_res = client.call(
                         "Runtime.evaluate",
                         {
@@ -315,7 +315,7 @@ class TestE2EAndResources(unittest.TestCase):
                             "expression": """(async () => {
                                 const opts = Array.from(document.querySelectorAll('#kfJointSel option')).map(o => o.value);
                                 const canvas = document.querySelector('canvas');
-                                const mod = await import('/rig_solver.js');
+                                const mod = await import('/solvers/rig_solver.js');
                                 const THREE = await import('/vendor/three/build/three.module.js');
                                 const actor = mod.createSkeletonHierarchy ? mod.createSkeletonHierarchy(THREE, 0) : null;
                                 const wlm = Array.from({length: 33}, () => ({x:0, y:0, z:0, visibility:0.9}));
@@ -343,7 +343,7 @@ class TestE2EAndResources(unittest.TestCase):
                     for required_opt in ("midTorso", "neck", "leftClavicle", "rightClavicle", "leftHand", "rightHand", "leftFoot", "rightFoot"):
                         self.assertIn(required_opt, opts, f"#kfJointSel missing option '{required_opt}'")
 
-                    # Check zero uncaught exceptions and zero console.error messages
+
                     exceptions = [e for e in client.events if e.get("method") == "Runtime.exceptionThrown"]
                     console_errors = [
                         e for e in client.events

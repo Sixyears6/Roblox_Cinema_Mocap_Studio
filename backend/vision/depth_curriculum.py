@@ -16,8 +16,8 @@ STAGE_FLEX = "FLEX"
 GAIN_LO, GAIN_HI = 0.35, 1.85
 SCALE_LO, SCALE_HI = 0.55, 1.45
 
-# Phase 1: Per-joint depth-map Z sign fusion is opt-in experimental (default False).
-# Depth maps are only used as auxiliary inter-actor depth separation (actor_z_sep) by default.
+
+
 EXPERIMENTAL_DEPTH_FUSION_DEFAULT = False
 
 
@@ -66,8 +66,8 @@ def clip_difficulty(profile_tags: dict | None) -> int:
     score = {"FULL_SOLO": 0, "MEDIUM_SHOT": 1, "CLOSEUP_FACE": 3, "GROUP_MULTI": 4}.get(shot, 2)
     score += {"SLOW_TALK": 0, "NORMAL_DANCE": 1, "FAST_ACTION": 3}.get(motion, 1)
     if style == "ANIME_2D":
-        score += 1  # nét phẳng, không đổ bóng: depth map kém tin hơn
-    # CG_3D có đổ bóng như người thật nên không cộng thêm độ khó.
+        score += 1
+
     return score
 
 
@@ -190,7 +190,7 @@ def absorb_depth_clip(mem: dict, stats: dict | None, profile_tags: dict | None =
         cur["clips_rejected"] = int(cur.get("clips_rejected") or 0) + 1
         return pack("rejected", "Không đo được depth map trên clip này.")
 
-    # Reject any non-finite (NaN / Inf) numeric stats before mutating curriculum memory
+
     for k_chk in ("depth_corr", "sign_stability", "depth_mae", "est_depth_gain", "bone_cv", "est_arm_z_scale", "est_leg_z_scale"):
         v_chk = stats.get(k_chk)
         if v_chk is not None:

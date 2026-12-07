@@ -14,11 +14,11 @@ try:
     out_glb = argv[argv.index("--") + 1] if "--" in argv else r"c:\Users\ADMIN\Downloads\Roblox_Cinema_Mocap_Studio\assets\mrxeno_r15_rig\MrXen0_R15RIG_v1.2.glb"
     log(f"BLENDER_VERSION: {bpy.app.version_string}")
 
-    # Make sure we are in OBJECT mode cleanly (file may be saved in POSE mode)
+
     if bpy.context.active_object and bpy.context.active_object.mode != 'OBJECT':
         bpy.ops.object.mode_set(mode='OBJECT')
 
-    # Unhide all view layer collections except WGTS
+
     def unhide_layer_col(lc):
         if "wgt" not in lc.name.lower():
             lc.exclude = False
@@ -61,7 +61,7 @@ try:
 
     log(f"SELECTED_REAL_MESHES ({len(selected)}): {selected}")
 
-    # Print bone names & exact rest positions for accurate pivot alignment
+
     arm = next((o for o in bpy.data.objects if o.type == 'ARMATURE'), None)
     if arm:
         log(f"ARMATURE: {arm.name} | POSE_BONES: {[b.name for b in arm.pose.bones]}")

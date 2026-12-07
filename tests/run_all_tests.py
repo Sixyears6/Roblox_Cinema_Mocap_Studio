@@ -31,6 +31,11 @@ def main() -> int:
     py = sys.executable
     suites = [
         (
+            "Code Hygiene & Architecture Guardrails",
+            [py, "-m", "unittest", "-v", str(TESTS_DIR / "test_code_hygiene.py")],
+            "Hygiene",
+        ),
+        (
             "Frontend Rig & Retargeting (Node.js ESM)",
             ["node", "--test", str(TESTS_DIR / "test_frontend_rig.mjs")],
             "AC1, AC2, AC5",

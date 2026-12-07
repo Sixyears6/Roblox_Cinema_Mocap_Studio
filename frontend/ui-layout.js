@@ -1,6 +1,6 @@
-// Bố cục kiểu Blender: kéo khung Video 2D sang trái/phải, kéo vạch để đổi độ rộng
-// khung video và bảng thuộc tính. Lưu lựa chọn vào localStorage.
-// Khung 3D và dòng thời gian tự vẽ lại nhờ ResizeObserver trong app.js.
+
+
+
 
 const STORE_KEY = 'mocap_layout_v1';
 const DEFAULTS = { side: 'left', propsW: 330 };
@@ -16,7 +16,7 @@ const propsSplitter = document.getElementById('propsSplitter');
 const btnSwap = document.getElementById('btnSwapVideo');
 const dockHint = document.getElementById('dockHint');
 
-// Mặc định khung video chiếm ~40% bề ngang phần video + 3D, nên máy màn nhỏ không bị chật khung 3D.
+
 function defaultVideoW() {
   return Math.round((areaRow?.clientWidth || window.innerWidth * 0.7) * 0.4);
 }
@@ -71,8 +71,8 @@ function setSide(side) {
   saveLayout();
 }
 
-// ---------- Kéo vạch đổi độ rộng ----------
-// sign: +1 khi kéo sang phải làm khung to ra, -1 khi ngược lại.
+
+
 function bindSplitter(el, { get, set, sign, reset, step = 20 }) {
   let start = null;
   el.addEventListener('pointerdown', (e) => {
@@ -119,7 +119,7 @@ function bindSplitter(el, { get, set, sign, reset, step = 20 }) {
 bindSplitter(videoSplitter, {
   get: () => layout.videoW,
   set: (w) => { layout.videoW = clampVideoW(w); },
-  // Video bên trái: kéo vạch sang phải làm video to ra. Video bên phải: ngược lại.
+
   sign: () => (layout.side === 'left' ? 1 : -1),
   reset: () => { layout.videoW = defaultVideoW(); },
 });
@@ -127,11 +127,11 @@ bindSplitter(videoSplitter, {
 bindSplitter(propsSplitter, {
   get: () => layout.propsW,
   set: (w) => { layout.propsW = clampPropsW(w); },
-  sign: () => -1, // bảng thuộc tính nằm bên phải vạch
+  sign: () => -1,
   reset: () => { layout.propsW = DEFAULTS.propsW; },
 });
 
-// ---------- Kéo nút ⋮⋮ để đổi bên khung video ----------
+
 let move = null;
 
 function dropTargetAt(clientX) {
@@ -176,7 +176,7 @@ function endMove() {
 videoGrip.addEventListener('pointerup', endMove);
 videoGrip.addEventListener('pointercancel', endMove);
 
-// Bàn phím: mũi tên trái/phải trên nút ⋮⋮ cũng đổi bên.
+
 videoGrip.addEventListener('keydown', (e) => {
   if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
     e.preventDefault();

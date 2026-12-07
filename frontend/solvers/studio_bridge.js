@@ -1,4 +1,4 @@
-import * as THREE from './vendor/three/build/three.module.js';
+import * as THREE from '../../vendor/three/build/three.module.js';
 import {
   QuaternionOneEuroFilter,
   OneEuroFilter3D,
@@ -42,10 +42,7 @@ function roundArr(arr, digits = 4, fallback = [0, 0, 0]) {
   return src.map((n, idx) => Number(safeNum(n, fallback[idx] ?? 0).toFixed(digits)));
 }
 
-/**
- * Map UI One-Euro sensitivity slider [0..1] to filter parameters.
- * 0.00 -> heavy smoothing (low cutoff/beta), 0.50 -> balanced default, 1.00 -> crisp tracking.
- */
+
 export function getOneEuroParams(sensitivity01 = 0.5) {
   const raw = Number(sensitivity01);
   const s = clamp(Number.isFinite(raw) ? raw : 0.5, 0, 1);
@@ -100,10 +97,7 @@ export function resetActorOneEuro(actor) {
   actor._oneEuroBank.root?.reset();
 }
 
-/**
- * Upgrade any R15 actor (including legacy 11-joint placeholder rigs) to full 19-joint
- * kinematic hierarchy without altering rest world positions of placeholder meshes.
- */
+
 export function attachRigHierarchy19(actor, ThreeNs = THREE) {
   if (!actor) return actor;
   const T = ThreeNs;
@@ -123,7 +117,7 @@ export function attachRigHierarchy19(actor, ThreeNs = THREE) {
     rig.lowerTorso.add(rig.upperTorso);
   }
 
-  // Insert midTorso between lowerTorso and upperTorso preserving upperTorso world rest offset
+
   if (!rig.midTorso) {
     rig.midTorso = new T.Group();
     const utPos = rig.upperTorso.position.clone();
@@ -133,7 +127,7 @@ export function attachRigHierarchy19(actor, ThreeNs = THREE) {
     rig.midTorso.add(rig.upperTorso);
   }
 
-  // Insert neck between upperTorso and head preserving head world rest offset
+
   if (!rig.head) {
     rig.head = new T.Group();
     rig.head.position.set(0, 0.63, 0);
@@ -148,7 +142,7 @@ export function attachRigHierarchy19(actor, ThreeNs = THREE) {
     rig.neck.add(rig.head);
   }
 
-  // Insert leftClavicle & rightClavicle between upperTorso and upperArms preserving world rest positions
+
   const savedUpperQ = rig.upperTorso.quaternion.clone();
   const savedLowerQ = rig.lowerTorso ? rig.lowerTorso.quaternion.clone() : null;
   rig.upperTorso.quaternion.set(0, 0, 0, 1);
@@ -182,7 +176,7 @@ export function attachRigHierarchy19(actor, ThreeNs = THREE) {
   if (rig.lowerTorso && savedLowerQ) rig.lowerTorso.quaternion.copy(savedLowerQ);
   rig.upperTorso.updateMatrixWorld(true);
 
-  // Ensure lower arms/legs exist and insert distal hand/foot joints (moving tip placeholder cubes onto them)
+
   const ensureDistal = (parentKey, childKey, yOffset) => {
     const parent = rig[parentKey];
     if (!parent) return;
@@ -192,7 +186,7 @@ export function attachRigHierarchy19(actor, ThreeNs = THREE) {
       parent.add(joint);
       rig[childKey] = joint;
 
-      // Move placeholder hand/foot block (located around y=-0.39 on lower limb) onto distal joint
+
       const toMove = [];
       for (const ch of parent.children) {
         if (ch.isMesh && ch.position.y < yOffset + 0.02) {
@@ -245,10 +239,7 @@ export function isSmplRawFrame(rawFrame) {
   return false;
 }
 
-/**
- * Map backend MultiActorTracker `actor_id`s deterministically onto Three.js actor slots
- * so crossing actors and temporary single-actor occlusions never swap slots on stage.
- */
+
 export function assignSlotsFromBackendIds(dets, actorTracks, maxAllowed, isCut = false) {
   const maxSlots = Array.isArray(actorTracks) ? actorTracks.length : 4;
   const slotOf = new Array(maxSlots).fill(null);
@@ -262,7 +253,7 @@ export function assignSlotsFromBackendIds(dets, actorTracks, maxAllowed, isCut =
   const usedSlots = new Set();
   const pending = [];
 
-  // Pass 1: match detections whose backendActorId already owns a slot
+
   for (const d of dets) {
     const aid = Number.isInteger(d?.actor_id) ? d.actor_id : null;
     if (aid === null) {
@@ -280,7 +271,7 @@ export function assignSlotsFromBackendIds(dets, actorTracks, maxAllowed, isCut =
     }
   }
 
-  // Pass 2: assign remaining detections (prefer exact slot === actor_id if free, else first free slot)
+
   for (const d of pending) {
     const aid = Number.isInteger(d?.actor_id) ? d.actor_id : null;
     let chosen = -1;
@@ -294,7 +285,7 @@ export function assignSlotsFromBackendIds(dets, actorTracks, maxAllowed, isCut =
         }
       }
       if (chosen < 0) {
-        // Evict stalest unused slot if all slots were historically claimed
+
         let bestMisses = -1;
         for (let s = 0; s < maxAllowed; s++) {
           if (!usedSlots.has(s)) {
@@ -316,7 +307,7 @@ export function assignSlotsFromBackendIds(dets, actorTracks, maxAllowed, isCut =
     }
   }
 
-  // Update track lifetimes (keep backendActorId alive across short occlusions <= 18 frames)
+
   if (Array.isArray(actorTracks)) {
     for (const t of actorTracks) {
       const hit = slotOf[t.slot];
@@ -352,11 +343,7 @@ function extractFootContactLock(footContact, footLockIk) {
   };
 }
 
-/**
- * Unified Stage 4 multi-actor frame solver:
- * - Cinema SMPL frames: retargetSmplToR15 -> QuaternionOneEuroFilter + OneEuroFilter3D (skips aimWithPole & arm_humanize)
- * - Local RTMW3D / MediaPipe frames: solveSingleActorPose -> optional One-Euro filter + Foot-Lock IK toggle
- */
+
 export function solveFrameActorsV2(actors, rawFrame, opts = {}) {
   const maxSlots = Array.isArray(actors) ? actors.length : 0;
   if (maxSlots === 0 || !rawFrame) return null;
@@ -370,7 +357,7 @@ export function solveFrameActorsV2(actors, rawFrame, opts = {}) {
   const fps = Math.max(1, safeNum(opts.fps ?? rawFrame.fps, 24));
   const dt = opts.dt !== undefined ? safeNum(opts.dt, 1 / fps) : null;
 
-  // Path A: Cinema SMPL (Rotation-to-Rotation retargeting, bypasses aimWithPole & arm_humanize)
+
   if (isSmplRawFrame(rawFrame)) {
     const smplActors = (rawFrame.actors || []).slice(0, maxAllowed);
     if (smplActors.length === 0) return null;
@@ -494,7 +481,7 @@ export function solveFrameActorsV2(actors, rawFrame, opts = {}) {
     return { source: 'smpl', solvedMeta, actorSnapshots, avgConf };
   }
 
-  // Path B: Local RTMW3D / MediaPipe 3D keypoints
+
   const wlmList = rawFrame.worldLandmarks || [];
   const lmList = rawFrame.landmarks || [];
   if (wlmList.length === 0) return null;
@@ -592,9 +579,7 @@ export function solveFrameActorsV2(actors, rawFrame, opts = {}) {
   return { source: 'keypoints3d', solvedMeta, actorSnapshots, avgConf };
 }
 
-/**
- * Upload a `.npz` (GVHMR/WHAM/SMPL) or `.json` SMPL sequence to `POST /api/import_smpl`.
- */
+
 export async function importSmplFile(file, filterOpts = {}) {
   if (!file) return { ok: false, error: 'Chưa chọn file SMPL.' };
   const oe = filterOpts.oneEuro || getOneEuroParams(filterOpts.oneEuroSensitivity ?? 0.5);
@@ -618,10 +603,7 @@ export async function importSmplFile(file, filterOpts = {}) {
   return data;
 }
 
-/**
- * Pack captured frames into the 19-joint `mocap_v2` payload compatible with
- * `rig_solver.js` Blender v9.0 + Roblox Lua v5.0 exporters AND legacy readers.
- */
+
 export function buildMocapV2Payload(capturedFrames = [], opts = {}) {
   const step = opts.snappy ? 2 : 1;
   const packActor = (aSnap, fallbackPose) => {
@@ -704,10 +686,7 @@ export function buildMocapV2Payload(capturedFrames = [], opts = {}) {
   };
 }
 
-/**
- * Unpack either a 19-joint `mocap_v2` payload OR a legacy 11-joint `last_mocap.json`
- * into live studio `capturedFrames` and `rtmPlaybackSeq` structures.
- */
+
 export function unpackMocapPayload(data, ThreeNs = THREE) {
   if (!data || !Array.isArray(data.frames) || data.frames.length === 0) {
     return { scene: 'scene_01', maxActors: 1, capturedFrames: [], rtmPlaybackSeq: [] };

@@ -14,11 +14,11 @@ from __future__ import annotations
 import math
 from typing import Any, Sequence
 
-from motion_filters import quat_normalize
+from backend.motion.motion_filters import quat_normalize
 
 SCHEMA_VERSION = "mocap_v2"
 
-# Standard MediaPipe-33 landmark names for self-documenting keypoints_3d entries
+
 MP33_JOINT_NAMES: tuple[str, ...] = (
     "nose",
     "left_eye_inner",
@@ -55,7 +55,7 @@ MP33_JOINT_NAMES: tuple[str, ...] = (
     "right_foot_index",
 )
 
-# Compact short key -> canonical R15 joint name (for upgrading legacy last_mocap.json)
+
 LEGACY_SHORT_TO_JOINT: dict[str, str] = {
     "lt": "lowerTorso",
     "mt": "midTorso",
@@ -128,7 +128,7 @@ def normalize_foot_contact(raw: Any) -> list[float]:
     if raw is None:
         return [0.0, 0.0, 0.0, 0.0]
     if isinstance(raw, dict):
-        # Support either explicit heel/toe or footLock dicts {contactL, contactR, blend}
+
         if "contactL" in raw or "contactR" in raw:
             blend = _clamp01(raw.get("blend", 1.0), 1.0)
             cl = round(blend if raw.get("contactL") else 0.0, 4)
@@ -276,7 +276,7 @@ def estimate_foot_contact_for_sequence(frames: list[dict[str, Any]]) -> list[lis
         return []
 
     out: list[list[list[float]]] = []
-    # Track per-actor previous foot positions (keyed by actor_id or slot)
+
     prev_pos: dict[tuple[int, int], tuple[float, float, float, float]] = {}
 
     for fi, fr in enumerate(frames):
@@ -300,12 +300,12 @@ def estimate_foot_contact_for_sequence(frames: list[dict[str, Any]]) -> list[lis
                 frame_contacts.append(c_vec)
                 continue
 
-            # Heuristic probability from foot height near actor lowest point + low velocity
+
             if not wlm or len(wlm) < 33:
                 frame_contacts.append([0.0, 0.0, 0.0, 0.0])
                 continue
 
-            # In MediaPipe world coords, +Y is down, so max Y is lowest point (closest to ground)
+
             foot_ys = [
                 _safe_float(wlm[j].get("y", 0.0))
                 for j in (27, 28, 29, 30, 31, 32)
@@ -314,7 +314,7 @@ def estimate_foot_contact_for_sequence(frames: list[dict[str, Any]]) -> list[lis
             floor_y = max(foot_ys) if foot_ys else 0.8
 
             channels: list[float] = []
-            # Order: [left_heel(29), left_toe(31), right_heel(30), right_toe(32)]
+
             for j_idx, fallback_ankle in ((29, 27), (31, 27), (30, 28), (32, 28)):
                 pt = wlm[j_idx]
                 conf = _safe_float(pt.get("confidence", pt.get("visibility", 0.0)))
@@ -367,7 +367,7 @@ def attach_mocap_v2_to_frames(
         if "t" not in fr:
             fr["t"] = t_val
 
-        # If frame already has SMPL actors, just ensure fps/timestamp/keypoints_3d are populated
+
         existing_actors = fr.get("actors")
         if isinstance(existing_actors, list) and existing_actors and any(
             isinstance(a, dict) and (a.get("source") == "smpl" or a.get("joint_rotations"))
@@ -448,17 +448,17 @@ def normalize_to_mocap_v2(payload: dict[str, Any], default_fps: float = 24.0) ->
         fr_copy["timestamp"] = t_val
         fr_copy["fps"] = fr_fps
 
-        # Case 1: RTMW3D frame (has worldLandmarks key, even if empty [])
+
         if "worldLandmarks" in fr_copy and isinstance(fr_copy.get("worldLandmarks"), list):
             norm_frames.append(fr_copy)
             continue
 
-        # Case 2: Explicit `actors` list (preserve empty `actors: []` without inventing phantom actors)
+
         has_explicit_actors = "actors" in fr_copy and isinstance(fr_copy.get("actors"), list)
         if has_explicit_actors:
             raw_actors = fr_copy["actors"]
         else:
-            # Legacy flat single-actor frame (must have at least one pose/root/joint key)
+
             has_legacy_pose = (
                 "root" in fr_copy
                 or "rootPos" in fr_copy
@@ -476,7 +476,7 @@ def normalize_to_mocap_v2(payload: dict[str, Any], default_fps: float = 24.0) ->
             aid = int(_safe_float(a.get("actor_id", a.get("id", idx)), idx))
             root_raw = a.get("root_translation", a.get("root", a.get("rootPos", [0.0, 0.0, 0.0])))
 
-            # Extract joint_rotations from SMPL dict, compact `q` dict, or legacy short Euler arrays
+
             from_legacy_r15 = False
             j_rot = normalize_joint_rotations(a.get("joint_rotations"))
             if j_rot is None and isinstance(a.get("q"), dict) and a["q"]:
@@ -524,7 +524,7 @@ def normalize_to_mocap_v2(payload: dict[str, Any], default_fps: float = 24.0) ->
         fr_copy["actors"] = upgraded_actors
         norm_frames.append(fr_copy)
 
-    # Run RTMW3D attachment ONLY on frames that actually have worldLandmarks (including empty [] frames)
+
     rtm_frames = [fr for fr in norm_frames if "worldLandmarks" in fr and isinstance(fr.get("worldLandmarks"), list)]
     if rtm_frames:
         attach_mocap_v2_to_frames(rtm_frames, fps=fps)

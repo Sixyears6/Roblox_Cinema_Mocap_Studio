@@ -12,10 +12,10 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-import depth_curriculum
-import depth_fusion
-import rsi_engine
-import server
+from backend.vision import depth_curriculum
+from backend.vision import depth_fusion
+from backend.motion import rsi_engine
+from backend import server
 
 BLEND_PATH = ROOT_DIR / "assets" / "mrxeno_r15_rig" / "MrXen0_R15RIG_v1.2.blend"
 
@@ -93,7 +93,7 @@ class TestChallengerRegressions(unittest.TestCase):
             self.assertEqual(res["verdict"], "rejected", f"NaN stats must be rejected, got {res} for {bad_stats}")
             for k in ("depth_gain", "arm_z_scale", "leg_z_scale", "confidence"):
                 self.assertTrue(math.isfinite(res[k]), f"Non-finite {k}={res[k]} for {bad_stats}")
-            # Must serialize strictly as valid JSON without NaN/Infinity tokens
+
             json.dumps(mem, allow_nan=False)
 
     def test_depth_fusion_handles_nan_dmap_and_nan_input_z_finitely(self):
@@ -172,7 +172,7 @@ class TestChallengerRegressions(unittest.TestCase):
             "sceneSet": None, "playFps": 24, "moodHex": {"sky": "#1A1917", "floor": "#22201D", "key": "#FFF7EB"},
         }
         js_code = (
-            "import { generateBlenderPythonScriptFromPayload } from './rig_solver.js';\n"
+            "import { generateBlenderPythonScriptFromPayload } from './frontend/solvers/rig_solver.js';\n"
             "process.stdout.write(generateBlenderPythonScriptFromPayload(JSON.parse(process.argv[1]), JSON.parse(process.argv[2])));\n"
         )
         script = subprocess.run(

@@ -18,7 +18,7 @@ import numpy as np
 @dataclass
 class TrackedBox:
     actor_id: int
-    bbox: list[float]  # [x1, y1, x2, y2]
+    bbox: list[float]
     score: float
     predicted: bool = False
 
@@ -41,7 +41,7 @@ def linear_sum_assignment_np(cost_matrix: np.ndarray) -> tuple[np.ndarray, np.nd
         n_rows, n_cols = cost.shape
         transposed = True
 
-    # Shortest augmenting path algorithm (1-indexed potentials u, v, matching p, predecessor way)
+
     u = np.zeros(n_rows + 1, dtype=np.float64)
     v = np.zeros(n_cols + 1, dtype=np.float64)
     p = np.zeros(n_cols + 1, dtype=np.int64)
@@ -172,8 +172,8 @@ def filter_valid_detections(
             sc = 0.85
         scored.append((area_ratio, [x1, y1, x2, y2], max(0.0, min(1.0, sc))))
 
-    # Keep up to max(max_actors * 2, 8) detections before tracking so occluded/smaller actors
-    # entering the frame aren't prematurely clipped before association.
+
+
     scored.sort(key=lambda item: item[0], reverse=True)
     keep_n = max(int(max_actors) * 2, 8)
     return [(box, sc) for _, box, sc in scored[:keep_n]]
@@ -203,7 +203,7 @@ class KalmanBoxTrack:
         self.x = np.zeros(8, dtype=np.float64)
         self.x[:4] = meas
 
-        # Initial covariance: moderate uncertainty in pos/size, high uncertainty in initial velocity
+
         scale = max(10.0, math.hypot(meas[2], meas[3]))
         self.P = np.diag(
             [
@@ -226,8 +226,8 @@ class KalmanBoxTrack:
         self.last_bbox = [float(v) for v in bbox[:4]]
 
     def predict(self) -> list[float]:
-        # When track is coasting through occlusion, dampen size velocity strongly
-        # while keeping center velocity almost intact for accurate crossing re-ID.
+
+
         if self.time_since_update > 0:
             self.x[4] *= 0.98
             self.x[5] *= 0.98
@@ -256,7 +256,7 @@ class KalmanBoxTrack:
         r_size = (0.06 * scale) ** 2
         R = np.diag([r_pos, r_pos, r_size, r_size])
 
-        # Bootstrap velocity cleanly on second observation (or after short gap)
+
         if self.hits == 1:
             dt = max(1.0, float(self.time_since_update))
             self.x[4] = (meas[0] - self.last_meas[0]) / dt
@@ -350,12 +350,12 @@ class MultiActorTracker:
         diag = max(32.0, math.hypot(track.x[2], track.x[3]), math.hypot(det_c[2], det_c[3]))
         center_dist = math.hypot(det_c[0] - pred_cx, det_c[1] - pred_cy) / diag
 
-        # Scale/aspect consistency
+
         w_ratio = abs(math.log(max(det_c[2], 1.0) / max(track.x[2], 1.0)))
         h_ratio = abs(math.log(max(det_c[3], 1.0) / max(track.x[3], 1.0)))
         size_cost = 0.5 * (w_ratio + h_ratio)
 
-        # Velocity consistency: strongly penalizes assigning a moving track to an actor moving opposite
+
         vel_cost = 0.0
         vx, vy = track.velocity
         speed = math.hypot(vx, vy)
@@ -366,13 +366,13 @@ class MultiActorTracker:
             vel_diff = math.hypot(obs_vx - vx, obs_vy - vy)
             vel_cost = vel_diff / max(speed * 1.5, 0.25 * diag)
 
-        # Dynamic distance gate relaxes slightly for lost tracks coasting through occlusion
+
         max_dist = 1.15 + 0.14 * min(track.time_since_update, 10)
         if iou < 0.01 and center_dist > max_dist:
             return 1e6
         if size_cost > 0.95 and iou < self.iou_thresh:
             return 1e6
-        # Reject stark velocity reversals when a track has clear momentum and misses its prediction
+
         if track.hits >= 3 and speed > 3.0 and vel_cost > 1.45 and center_dist > 0.18:
             return 1e6
 
@@ -461,11 +461,11 @@ class MultiActorTracker:
         high_dets = [(b, s) for b, s in valid if s >= self.high_thresh]
         low_dets = [(b, s) for b, s in valid if self.low_thresh <= s < self.high_thresh]
 
-        # Predict all live (active + lost) tracks forward one step
+
         for tr in self._tracks:
             tr.predict()
 
-        # Stage 1: Joint Hungarian match of active + recently lost tracks against high-conf detections
+
         pool_tracks = list(self._tracks)
         matches_1, unm_t_idx, unm_d_idx = self._associate(pool_tracks, high_dets, max_cost=1.35)
 
@@ -478,7 +478,7 @@ class MultiActorTracker:
             matched_tracks.append(tr)
             matched_ids.add(tr.actor_id)
 
-        # Stage 2 (ByteTrack): Match remaining unmatched ACTIVE tracks against low-conf detections
+
         rem_active = [pool_tracks[i] for i in unm_t_idx if pool_tracks[i].state == "active"]
         matches_2, _unm_t2, _unm_d2 = self._associate(rem_active, low_dets, max_cost=1.10)
         for ti, di in matches_2:
@@ -488,7 +488,7 @@ class MultiActorTracker:
             matched_tracks.append(tr)
             matched_ids.add(tr.actor_id)
 
-        # Transition unmatched tracks to lost and prune expired lost tracks
+
         surviving: list[KalmanBoxTrack] = []
         for tr in self._tracks:
             if tr.actor_id in matched_ids:
@@ -499,10 +499,10 @@ class MultiActorTracker:
                     surviving.append(tr)
         self._tracks = surviving
 
-        # Initialize new tracks for remaining unmatched high-confidence detections
+
         for di in unm_d_idx:
             dbox, dsc = high_dets[di]
-            # Avoid duplicating an existing matched box with high IoU
+
             if any(bbox_iou(mt.last_bbox, dbox) > 0.65 for mt in matched_tracks):
                 continue
             new_tr = KalmanBoxTrack(self._allocate_actor_id(), dbox, dsc)
@@ -510,10 +510,10 @@ class MultiActorTracker:
             matched_tracks.append(new_tr)
             matched_ids.add(new_tr.actor_id)
 
-        # Sort matched outputs deterministically by stable actor_id, cap to max_actors
+
         matched_tracks.sort(key=lambda t: t.actor_id)
         if len(matched_tracks) > self.max_actors:
-            # Prefer tracks with highest hit count / prominence while preserving actor_id order
+
             by_prominence = sorted(
                 matched_tracks,
                 key=lambda t: (t.hits, (t.last_bbox[2] - t.last_bbox[0]) * (t.last_bbox[3] - t.last_bbox[1])),

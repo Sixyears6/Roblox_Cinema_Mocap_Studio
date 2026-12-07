@@ -51,7 +51,7 @@ REQUIRED_DEFORM_TARGETS = [
 def _build_rich_payload():
     def actor_pose(t_idx: int):
         if t_idx == 0:
-            # Rich articulated pose across all 19 rotational joints + clavicle offsets
+
             return {
                 "id": 0,
                 "root": [0.12, 0.04, -0.15],
@@ -98,7 +98,7 @@ def _build_rich_payload():
                     "rf": [0.140, -0.016, -0.027, 0.9897],
                 },
             }
-        # Frame 2: Opposite pose after cut so world transforms clearly differ
+
         return {
             "id": 0,
             "root": [-0.08, 0.0, 0.10],
@@ -168,7 +168,7 @@ def _generate_blender_script(payload: dict) -> str:
         "moodHex": {"sky": "#1A1917", "floor": "#22201D", "key": "#FFF7EB"},
     }
     js_code = (
-        "import { generateBlenderPythonScriptFromPayload } from './rig_solver.js';\n"
+        "import { generateBlenderPythonScriptFromPayload } from './frontend/solvers/rig_solver.js';\n"
         "const payload = JSON.parse(process.argv[1]);\n"
         "const cfg = JSON.parse(process.argv[2]);\n"
         "process.stdout.write(generateBlenderPythonScriptFromPayload(payload, cfg));\n"
@@ -185,7 +185,7 @@ def _generate_blender_script(payload: dict) -> str:
 
 def _find_blender_exe():
     try:
-        import server
+        from backend import server
         b = server.find_blender()
         if b and b.is_file():
             return b
@@ -212,10 +212,10 @@ class TestBlenderCompatibility(unittest.TestCase):
         self.assertIsInstance(script, str)
         self.assertGreater(len(script), 1000)
 
-        # Syntax check
+
         ast.parse(script)
 
-        # Verify all required MRXENO_EXACT_MAP bones and IK/FK toggles exist
+
         for bone in REQUIRED_MRXENO_BONES:
             self.assertIn(f'"{bone}"', script, f"Missing bone mapping '{bone}' in generated script")
         self.assertIn("ARM_IK_FK", script)
@@ -327,11 +327,11 @@ Path(r"{report_json}").write_text(json.dumps(report, indent=2), encoding="utf-8"
             report = json.loads(report_json.read_text(encoding="utf-8"))
             self.assertTrue(report.get("ok"), f"Blender script runtime errors: {report.get('errors')}")
 
-            # Verify IK/FK switches are 0.0 (100% FK)
+
             for k in ("ARM_IK_FK.L", "ARM_IK_FK.R", "LEG_IK_FK.L", "LEG_IK_FK.R"):
                 self.assertEqual(report["ik_fk"].get(k), 0.0, f"{k} expected 0.0, got {report['ik_fk'].get(k)}")
 
-            # Verify every mapped bone received rotation_quaternion keyframes (4 channels x 2 frames = 8)
+
             kf_counts = report.get("keyframed_bone_counts", {})
             for bone in REQUIRED_MRXENO_BONES:
                 self.assertGreaterEqual(
@@ -340,7 +340,7 @@ Path(r"{report_json}").write_text(json.dumps(report, indent=2), encoding="utf-8"
                     f"Mapped bone '{bone}' missing rotation_quaternion keyframes in Action ({kf_counts})",
                 )
 
-            # Verify all 7 deform targets exist and visibly deform between frame 1 and frame 2
+
             f1 = report["frame_1"]
             f2 = report["frame_2"]
             for target in REQUIRED_DEFORM_TARGETS:
