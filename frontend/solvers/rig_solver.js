@@ -1261,8 +1261,8 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
     const qClavWorld = qUpperWorld.clone();
     const poleSig = sig?.poles?.[poleSlot] ? sanitizeVec3(sig.poles[poleSlot], [0, 0, -1]) : null;
     const limbCfg = { isLeg: false, hasLower: hasLA, poleWorldHint: poleSig, lastPoleLocal: actorState.lastPoles[poleSlot] };
-    let armRes = solveBlockyArmBasis(shPos, elUse, wrUse, qClavWorld, actorState.lastPoles[poleSlot], { hasLower: hasLA, depthScale: opts.armDepthScale ?? 0.65 }) || solveTwoBoneLimb(shPos, elUse, wrUse, qClavWorld, limbCfg);
-    if (hasLA && Math.abs(wrPos.x) < 0.26 && Math.abs(wrPos.z) < 0.08) {
+    let armRes = opts.useBlockyArm ? (solveBlockyArmBasis(shPos, elUse, wrUse, qClavWorld, actorState.lastPoles[poleSlot], { hasLower: hasLA, depthScale: opts.armDepthScale ?? 0.65 }) || solveTwoBoneLimb(shPos, elUse, wrUse, qClavWorld, limbCfg)) : solveTwoBoneLimb(shPos, elUse, wrUse, qClavWorld, limbCfg);
+    if (hasLA && Math.abs(wrPos.x) < 0.18 && Math.abs(wrPos.z) < 0.06 && (vis(wrIdx) < 0.75 || Boolean(opts.limbOverrides?.[armGroup]))) {
       const wrF = wrUse.clone().setZ(Math.abs(wrUse.z) + 0.08);
       const wrB = wrUse.clone().setZ(-Math.abs(wrUse.z) - 0.08);
       const resF = solveTwoBoneLimb(shPos, elUse, wrF, qClavWorld, limbCfg);
@@ -1273,7 +1273,7 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
       actorState.limbAmbiguous[armGroup] = picked.ambiguous;
     }
     actorState.lastPoles[poleSlot] = armRes.bendDirLocal || armRes.poleLocal;
-    const qUaTarget = clampSwingTwist(armRes.qUpper, DOWN_VEC, -1.15, 1.15);
+    const qUaTarget = clampSwingTwist(armRes.qUpper, DOWN_VEC, Math.PI, -1.15, 1.15);
     adaptiveSlerp(Q[uaKey], qUaTarget, alpha, snapInstant);
     adaptiveSlerp(Q[laKey], armRes.qLower, alpha, snapInstant);
     Q[handKey].set(0, 0, 0, 1);
