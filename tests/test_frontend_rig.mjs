@@ -4,6 +4,10 @@ import * as THREE from '../vendor/three/build/three.module.js';
 import * as rigSolver from '../frontend/solvers/rig_solver.js';
 import { humanizeActorArms } from '../frontend/solvers/arm_humanize.js';
 import { QuaternionOneEuroFilter } from '../frontend/solvers/motion_filters.js';
+import { segmentFramesIntoShots } from '../frontend/solvers/shot_framing.js';
+import { resetShotRootState, updateShotRootPos } from '../frontend/solvers/shot_root.js';
+import { resetLimbHypotheses, chooseFrontBackCandidate } from '../frontend/solvers/limb_hypothesis.js';
+import { isLandmarkInFrame, solveBlockyArmBasis } from '../frontend/solvers/blocky_arm_solver.js';
 
 const {
   RIG_CONFIG,
@@ -1185,4 +1189,383 @@ test('Phase 1a: Confidence-aware Pose Hold holds occluded arm for 10 frames, dec
     actor.quats.leftUpperArm.angleTo(qRaisedUA) > 0.3,
     `Expected reset leftUpperArm > 0.3 rad from qRaisedUA, got ${actor.quats.leftUpperArm.angleTo(qRaisedUA).toFixed(4)}`
   );
+});
+
+test('Step 1: segmentFramesIntoShots splits 15 frames into 3 independent shots (CLOSEUP, MEDIUM, FULL)', () => {
+  const makeLm2d = (mode) => {
+    const arr = Array.from({ length: 33 }, () => ({ x: 0.5, y: 0.5, visibility: 0.0 }));
+    const setVis = (idx, x, y, vis = 0.95) => { arr[idx] = { x, y, visibility: vis }; };
+    // Head + Shoulders
+    setVis(0, 0.5, 0.2);
+    setVis(11, 0.4, 0.35);
+    setVis(12, 0.6, 0.35);
+    if (mode === 'MEDIUM' || mode === 'FULL') {
+      setVis(23, 0.42, 0.55);
+      setVis(24, 0.58, 0.55);
+    }
+    if (mode === 'FULL') {
+      setVis(25, 0.42, 0.72);
+      setVis(26, 0.58, 0.72);
+      setVis(27, 0.42, 0.88);
+      setVis(28, 0.58, 0.88);
+    }
+    return arr;
+  };
+
+  const frames = [];
+  for (let i = 0; i < 5; i++) frames.push({ lm2d: makeLm2d('CLOSEUP') });
+  for (let i = 0; i < 5; i++) frames.push({ lm2d: makeLm2d('MEDIUM'), cut: i === 0 });
+  for (let i = 0; i < 5; i++) frames.push({ lm2d: makeLm2d('FULL'), cut: i === 0 });
+
+  const shots = segmentFramesIntoShots(frames);
+  assert.equal(shots.length, 3);
+  assert.deepEqual(shots.map((s) => s.shotId), [0, 1, 2]);
+  assert.deepEqual(shots.map((s) => s.dominantType), ['CLOSEUP', 'MEDIUM', 'FULL']);
+  for (let i = 0; i < 5; i++) {
+    assert.equal(frames[i].shotId, 0);
+    assert.equal(frames[i].shotType, 'CLOSEUP');
+  }
+  for (let i = 5; i < 10; i++) {
+    assert.equal(frames[i].shotId, 1);
+    assert.equal(frames[i].shotType, 'MEDIUM');
+  }
+  for (let i = 10; i < 15; i++) {
+    assert.equal(frames[i].shotId, 2);
+    assert.equal(frames[i].shotType, 'FULL');
+  }
+});
+
+test('Step 2: shotType CLOSEUP holds raised leftArm against noisy off-frame landmarks while head updates', () => {
+  const actor = makeFreshActor();
+  const lmFull = buildSyntheticLandmarks({
+    0: new THREE.Vector3(0.0, 0.78, 0.25),
+    11: new THREE.Vector3(0.20, 0.52, 0.0),
+    13: new THREE.Vector3(0.22, 0.68, 0.25),
+    15: new THREE.Vector3(0.22, 0.85, 0.35),
+  }, { 0: 0.95, 11: 0.95, 13: 0.95, 15: 0.95 });
+
+  for (let i = 0; i < 3; i++) {
+    solveSingleActorPose(actor, lmFull.wlm, lmFull.lm2d, {
+      alpha: 1.0,
+      snapInstant: true,
+      isCut: false,
+      zScale: 1.0,
+      shotType: 'FULL',
+    });
+  }
+  const qRaisedUA = actor.quats.leftUpperArm.clone();
+  const qHeadBefore = actor.quats.head.clone();
+  assert.equal(actor.groupConfidence.leftArm.state, 'observed');
+
+  const lmCloseupNoisy = buildSyntheticLandmarks({
+    0: new THREE.Vector3(0.18, 0.76, 0.12),
+    11: new THREE.Vector3(0.20, 0.52, 0.0),
+    13: new THREE.Vector3(0.45, 0.15, -0.35),
+    15: new THREE.Vector3(0.55, 0.05, -0.40),
+  }, { 0: 0.95, 11: 0.90, 13: 0.90, 15: 0.90 });
+
+  for (let i = 0; i < 5; i++) {
+    solveSingleActorPose(actor, lmCloseupNoisy.wlm, lmCloseupNoisy.lm2d, {
+      alpha: 0.6,
+      snapInstant: false,
+      isCut: false,
+      zScale: 1.0,
+      shotType: 'CLOSEUP',
+    });
+  }
+  assert.equal(actor.groupConfidence.head.state, 'observed');
+  assert.ok(
+    actor.quats.head.angleTo(qHeadBefore) > 0.05,
+    `Expected head to rotate in CLOSEUP, got ${actor.quats.head.angleTo(qHeadBefore).toFixed(4)}`
+  );
+  assert.equal(actor.groupConfidence.leftArm.state, 'held');
+  assert.ok(
+    actor.quats.leftUpperArm.angleTo(qRaisedUA) < 0.05,
+    `Expected leftUpperArm held within 0.05 rad in CLOSEUP, got ${actor.quats.leftUpperArm.angleTo(qRaisedUA).toFixed(4)}`
+  );
+});
+
+test('Step 2: torso group holds for 8 occluded frames and resets to rest on isCut', () => {
+  const actor = makeFreshActor();
+  const lmObserved = buildSyntheticLandmarks({
+    11: new THREE.Vector3(0.22, 0.52, 0.0),
+    12: new THREE.Vector3(-0.22, 0.52, 0.0),
+    23: new THREE.Vector3(0.14, 0.0, 0.0),
+    24: new THREE.Vector3(-0.14, 0.0, 0.0),
+  }, { 11: 0.95, 12: 0.95, 23: 0.95, 24: 0.95 });
+
+  for (let i = 0; i < 3; i++) {
+    solveSingleActorPose(actor, lmObserved.wlm, lmObserved.lm2d, {
+      alpha: 1.0,
+      snapInstant: true,
+      isCut: false,
+      zScale: 1.0,
+      shotType: 'FULL',
+    });
+  }
+  assert.equal(actor.groupConfidence.torso.state, 'observed');
+
+  const lmOccluded = buildSyntheticLandmarks({}, { 11: 0.05, 12: 0.05, 23: 0.05, 24: 0.05 });
+  for (let i = 0; i < 8; i++) {
+    solveSingleActorPose(actor, lmOccluded.wlm, lmOccluded.lm2d, {
+      alpha: 0.4,
+      snapInstant: false,
+      isCut: false,
+      zScale: 1.0,
+      shotType: 'FULL',
+    });
+  }
+  assert.equal(actor.groupConfidence.torso.state, 'held');
+  assert.equal(actor.groupConfidence.torso.missedFrames, 8);
+
+  solveSingleActorPose(actor, lmOccluded.wlm, lmOccluded.lm2d, {
+    alpha: 0.4,
+    snapInstant: true,
+    isCut: true,
+    zScale: 1.0,
+    shotType: 'FULL',
+  });
+  assert.equal(actor.groupConfidence.torso.state, 'rest');
+  assert.equal(actor.groupConfidence.torso.missedFrames, 1);
+});
+
+test('Step 3: updateShotRootPos holds zWorld steady when zConf < 0.45', () => {
+  const actor = makeFreshActor();
+  const [, , zInit] = updateShotRootPos(actor, {
+    anchorX: 0.5,
+    anchorY: 0.55,
+    shWidth2d: 0.25,
+    torsoH2d: 0.30,
+    zRaw: -1.2,
+    hasHips: true,
+    hasShoulders: true,
+    zConf: 0.9,
+    isExtremeCloseUp: false,
+    squatDrop: 0,
+  });
+  assert.ok(Math.abs(zInit - (-1.2)) < 1e-6);
+
+  const [, , zHeld] = updateShotRootPos(actor, {
+    anchorX: 0.52,
+    anchorY: 0.55,
+    shWidth2d: 0.25,
+    torsoH2d: 0.30,
+    zRaw: 0.8,
+    hasHips: true,
+    hasShoulders: true,
+    zConf: 0.2,
+    isExtremeCloseUp: false,
+    squatDrop: 0,
+  });
+  assert.equal(zHeld, zInit);
+});
+
+test('Step 3: resetShotRootState clears shotRoot on isCut so new shot does not carry old xWorld/zWorld', () => {
+  const actor = makeFreshActor();
+  const [x1, , z1] = updateShotRootPos(actor, {
+    anchorX: 0.85,
+    anchorY: 0.55,
+    shWidth2d: 0.22,
+    torsoH2d: 0.28,
+    zRaw: -1.5,
+    hasHips: true,
+    hasShoulders: true,
+    zConf: 0.9,
+    isExtremeCloseUp: false,
+    squatDrop: 0,
+  });
+  assert.ok(x1 > 1.0 && z1 < -1.0);
+
+  resetShotRootState(actor);
+  assert.equal(actor.shotRoot, null);
+
+  const [x2, , z2] = updateShotRootPos(actor, {
+    anchorX: 0.2,
+    anchorY: 0.55,
+    shWidth2d: 0.22,
+    torsoH2d: 0.28,
+    zRaw: 0.4,
+    hasHips: true,
+    hasShoulders: true,
+    zConf: 0.9,
+    isExtremeCloseUp: false,
+    squatDrop: 0,
+  });
+  assert.ok(x2 < -1.0, `Expected new shot x2 < -1.0 without carry-over, got ${x2}`);
+  assert.ok(Math.abs(z2 - 0.4) < 1e-6, `Expected new shot z2 == 0.4, got ${z2}`);
+});
+
+test('Step 4: chooseFrontBackCandidate keeps prevSide and marks ambiguous when scoreDiff < 0.18', () => {
+  const actor = makeFreshActor();
+  resetLimbHypotheses(actor);
+  actor.limbSideState.leftArm = 'front';
+
+  const candFront = {
+    qUpper: new THREE.Quaternion(),
+    qLower: new THREE.Quaternion(),
+    wristPos3D: new THREE.Vector3(0.1, 0.3, 0.25),
+    elbowPos3D: new THREE.Vector3(0.25, 0.4, 0.1),
+    reprojectErr2D: 0.20,
+    limitPenalty: 0.0,
+  };
+  const candBack = {
+    qUpper: new THREE.Quaternion(),
+    qLower: new THREE.Quaternion(),
+    wristPos3D: new THREE.Vector3(0.1, 0.3, -0.25),
+    elbowPos3D: new THREE.Vector3(0.25, 0.4, -0.1),
+    reprojectErr2D: 0.05,
+    limitPenalty: 0.0,
+  };
+
+  const res = chooseFrontBackCandidate(actor, 'leftArm', candFront, candBack, {
+    torsoEllipsoid: { cx: 0, cy: 0.25, cz: 0, rx: 0.22, ry: 0.34, rz: 0.14 },
+  });
+  assert.equal(res.side, 'front');
+  assert.equal(res.ambiguous, true);
+  assert.ok(res.scoreDiff < 0.18);
+});
+
+test('Step 4: chooseFrontBackCandidate respects userOverride = back even when candFront is better', () => {
+  const actor = makeFreshActor();
+  resetLimbHypotheses(actor);
+
+  const candFront = {
+    qUpper: new THREE.Quaternion(),
+    qLower: new THREE.Quaternion(),
+    wristPos3D: new THREE.Vector3(0.1, 0.3, 0.25),
+    elbowPos3D: new THREE.Vector3(0.25, 0.4, 0.1),
+    reprojectErr2D: 0.0,
+    limitPenalty: 0.0,
+  };
+  const candBack = {
+    qUpper: new THREE.Quaternion(),
+    qLower: new THREE.Quaternion(),
+    wristPos3D: new THREE.Vector3(0.1, 0.3, -0.25),
+    elbowPos3D: new THREE.Vector3(0.25, 0.4, -0.1),
+    reprojectErr2D: 2.0,
+    limitPenalty: 1.0,
+  };
+
+  const res = chooseFrontBackCandidate(actor, 'leftArm', candFront, candBack, {
+    userOverride: 'back',
+  });
+  assert.equal(res.side, 'back');
+  assert.equal(res.ambiguous, false);
+});
+
+test('BlockyArm: arm hanging straight down -Y produces identity qUpper and qLower', () => {
+  const sh = new THREE.Vector3(0.2, 0.5, 0);
+  const el = new THREE.Vector3(0.2, 0.2, 0);
+  const wr = new THREE.Vector3(0.2, -0.1, 0);
+  const res = solveBlockyArmBasis(sh, el, wr, new THREE.Quaternion());
+  assert.ok(res.qUpper.angleTo(ID_QUAT) < 0.05, `Expected qUpper near identity, got ${res.qUpper.angleTo(ID_QUAT).toFixed(4)}`);
+  assert.ok(res.qLower.angleTo(ID_QUAT) < 0.05, `Expected qLower near identity, got ${res.qLower.angleTo(ID_QUAT).toFixed(4)}`);
+});
+
+test('BlockyArm: 90deg forward elbow bend keeps qUpper near identity and bends qLower 1.2..1.7 rad', () => {
+  const sh = new THREE.Vector3(0.2, 0.5, 0);
+  const el = new THREE.Vector3(0.2, 0.2, 0);
+  const wr = new THREE.Vector3(0.2, 0.2, 0.3);
+  const res = solveBlockyArmBasis(sh, el, wr, new THREE.Quaternion());
+  assert.ok(res.qUpper.angleTo(ID_QUAT) < 0.05, `Expected qUpper not flipped, got ${res.qUpper.angleTo(ID_QUAT).toFixed(4)}`);
+  const bendAngle = res.qLower.angleTo(ID_QUAT);
+  assert.ok(bendAngle >= 1.2 && bendAngle <= 1.7, `Expected qLower bend in [1.2, 1.7] rad, got ${bendAngle.toFixed(4)}`);
+});
+
+test('BlockyArm: isLandmarkInFrame blocks off-screen elbow (x=1.25) even with visibility=0.99', () => {
+  const actor = makeFreshActor();
+  const lmIn = buildSyntheticLandmarks({
+    11: new THREE.Vector3(0.20, 0.52, 0.0),
+    13: new THREE.Vector3(0.22, 0.68, 0.25),
+    15: new THREE.Vector3(0.22, 0.85, 0.35),
+  }, { 11: 0.99, 13: 0.99, 15: 0.99 });
+
+  for (let i = 0; i < 3; i++) {
+    solveSingleActorPose(actor, lmIn.wlm, lmIn.lm2d, { alpha: 1.0, snapInstant: true, isCut: false, zScale: 1.0 });
+  }
+  assert.equal(actor.groupConfidence.leftArm.state, 'observed');
+
+  const lmOut = buildSyntheticLandmarks({
+    11: new THREE.Vector3(0.20, 0.52, 0.0),
+    13: new THREE.Vector3(0.22, 0.68, 0.25),
+    15: new THREE.Vector3(0.22, 0.85, 0.35),
+  }, { 11: 0.99, 13: 0.99, 15: 0.99 });
+  lmOut.lm2d[13].x = 1.25;
+  assert.equal(isLandmarkInFrame(lmOut.lm2d, 13), false);
+
+  solveSingleActorPose(actor, lmOut.wlm, lmOut.lm2d, { alpha: 0.5, snapInstant: false, isCut: false, zScale: 1.0 });
+  assert.equal(actor.groupConfidence.leftArm.state, 'held');
+});
+
+test('Step 4: chooseFrontBackCandidate penalizes torso-penetrating candidate vs outside-torso candidate', () => {
+  const actor = makeFreshActor();
+  resetLimbHypotheses(actor);
+  actor.limbSideState.leftArm = 'front';
+
+  const candInside = {
+    qUpper: new THREE.Quaternion(),
+    qLower: new THREE.Quaternion(),
+    wristPos3D: new THREE.Vector3(0.0, 0.25, 0.0),
+    elbowPos3D: new THREE.Vector3(0.05, 0.25, 0.02),
+    reprojectErr2D: 0.0,
+    limitPenalty: 0.0,
+  };
+  const candOutside = {
+    qUpper: new THREE.Quaternion(),
+    qLower: new THREE.Quaternion(),
+    wristPos3D: new THREE.Vector3(0.0, 0.25, -0.30),
+    elbowPos3D: new THREE.Vector3(0.25, 0.35, -0.20),
+    reprojectErr2D: 0.0,
+    limitPenalty: 0.0,
+  };
+
+  const res = chooseFrontBackCandidate(actor, 'leftArm', candInside, candOutside, {
+    torsoEllipsoid: { cx: 0, cy: 0.25, cz: 0, rx: 0.22, ry: 0.34, rz: 0.14 },
+  });
+  assert.equal(res.side, 'back');
+  assert.equal(res.ambiguous, false);
+});
+
+test('BlockyArm: arm hanging straight down -Y produces identity qUpper and qLower', () => {
+  const sh = new THREE.Vector3(0.2, 0.5, 0);
+  const el = new THREE.Vector3(0.2, 0.2, 0);
+  const wr = new THREE.Vector3(0.2, -0.1, 0);
+  const res = solveBlockyArmBasis(sh, el, wr, new THREE.Quaternion());
+  assert.ok(res.qUpper.angleTo(ID_QUAT) < 0.05, `Expected qUpper near identity, got ${res.qUpper.angleTo(ID_QUAT).toFixed(4)}`);
+  assert.ok(res.qLower.angleTo(ID_QUAT) < 0.05, `Expected qLower near identity, got ${res.qLower.angleTo(ID_QUAT).toFixed(4)}`);
+});
+
+test('BlockyArm: 90deg forward elbow bend keeps qUpper near identity and bends qLower 1.2..1.7 rad', () => {
+  const sh = new THREE.Vector3(0.2, 0.5, 0);
+  const el = new THREE.Vector3(0.2, 0.2, 0);
+  const wr = new THREE.Vector3(0.2, 0.2, 0.3);
+  const res = solveBlockyArmBasis(sh, el, wr, new THREE.Quaternion());
+  assert.ok(res.qUpper.angleTo(ID_QUAT) < 0.05, `Expected qUpper not flipped, got ${res.qUpper.angleTo(ID_QUAT).toFixed(4)}`);
+  const bendAngle = res.qLower.angleTo(ID_QUAT);
+  assert.ok(bendAngle >= 1.2 && bendAngle <= 1.7, `Expected qLower bend in [1.2, 1.7] rad, got ${bendAngle.toFixed(4)}`);
+});
+
+test('BlockyArm: isLandmarkInFrame blocks off-screen elbow (x=1.25) even with visibility=0.99', () => {
+  const actor = makeFreshActor();
+  const lmIn = buildSyntheticLandmarks({
+    11: new THREE.Vector3(0.20, 0.52, 0.0),
+    13: new THREE.Vector3(0.22, 0.68, 0.25),
+    15: new THREE.Vector3(0.22, 0.85, 0.35),
+  }, { 11: 0.99, 13: 0.99, 15: 0.99 });
+
+  for (let i = 0; i < 3; i++) {
+    solveSingleActorPose(actor, lmIn.wlm, lmIn.lm2d, { alpha: 1.0, snapInstant: true, isCut: false, zScale: 1.0 });
+  }
+  assert.equal(actor.groupConfidence.leftArm.state, 'observed');
+
+  const lmOut = buildSyntheticLandmarks({
+    11: new THREE.Vector3(0.20, 0.52, 0.0),
+    13: new THREE.Vector3(0.22, 0.68, 0.25),
+    15: new THREE.Vector3(0.22, 0.85, 0.35),
+  }, { 11: 0.99, 13: 0.99, 15: 0.99 });
+  lmOut.lm2d[13].x = 1.25;
+  assert.equal(isLandmarkInFrame(lmOut.lm2d, 13), false);
+
+  solveSingleActorPose(actor, lmOut.wlm, lmOut.lm2d, { alpha: 0.5, snapInstant: false, isCut: false, zScale: 1.0 });
+  assert.equal(actor.groupConfidence.leftArm.state, 'held');
 });

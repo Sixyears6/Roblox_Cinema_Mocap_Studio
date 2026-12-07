@@ -64,10 +64,47 @@ export function renderKfTimeline(state) {
     }
   }
 
-  const trackY = Math.round(22 + (h - 22) * 0.55);
+  const SHOT_SHORT = { EXTREME_CLOSEUP: 'ECU', CLOSEUP: 'CU', MEDIUM: 'MED', FULL: 'FULL', WIDE: 'WIDE' };
+  const SHOT_COLORS = ['#2e4a62', '#3d4f3a', '#59422c', '#4a3659', '#2f524f'];
+  let shotStart = 0;
+  for (let i = 0; i <= capturedFrames.length; i++) {
+    const endOfRun = i === capturedFrames.length || capturedFrames[i]?.shotId !== capturedFrames[shotStart]?.shotId;
+    if (endOfRun && i > shotStart) {
+      const sid = Number(capturedFrames[shotStart]?.shotId) || 0;
+      const stype = SHOT_SHORT[capturedFrames[shotStart]?.shotType] || 'FULL';
+      const x0 = idxToX(shotStart);
+      const x1 = i < capturedFrames.length ? idxToX(i) : w - padX;
+      ctx.fillStyle = SHOT_COLORS[Math.abs(sid) % SHOT_COLORS.length];
+      ctx.fillRect(x0, 23, Math.max(2, x1 - x0), 12);
+      if (x1 - x0 >= 22) {
+        ctx.fillStyle = '#e5e3dc';
+        ctx.font = 'bold 9px monospace';
+        ctx.textAlign = 'left';
+        ctx.fillText(`S${sid}:${stype}`, x0 + 3, 32);
+      }
+      shotStart = i;
+    }
+  }
+
+  const trackY = Math.round(28 + (h - 28) * 0.55);
   ctx.fillStyle = '#6d6b66';
   for (let i = 0; i < capturedFrames.length; i++) {
-    ctx.fillRect(idxToX(i), trackY - 8, 1, 16);
+    const fr = capturedFrames[i];
+    const x = idxToX(i);
+    ctx.fillRect(x, trackY - 8, 1, 16);
+    if (fr?.cut) {
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(x - 1, 22, 2, h - 22);
+      ctx.fillStyle = '#6d6b66';
+    }
+    const hasDecaying = fr?.groupConfidence && Object.values(fr.groupConfidence).some((g) => g?.state === 'decaying');
+    if (fr?.ambiguous || hasDecaying) {
+      ctx.beginPath();
+      ctx.arc(x, trackY - 12, 3, 0, Math.PI * 2);
+      ctx.fillStyle = fr?.ambiguous ? '#f97316' : '#ef4444';
+      ctx.fill();
+      ctx.fillStyle = '#6d6b66';
+    }
   }
 
   const drawDiamond = (x, y, r, fill, stroke) => {

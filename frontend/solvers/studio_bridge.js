@@ -4,6 +4,7 @@ import {
   OneEuroFilter3D,
   ensureQuatHemisphere,
 } from './motion_filters.js';
+import { classifyFrameFraming } from './shot_framing.js';
 import {
   RIG_CONFIG,
   COMPACT_KEY_MAP,
@@ -507,7 +508,7 @@ export function solveFrameActorsV2(actors, rawFrame, opts = {}) {
 
     if (det && det.wlm) {
       const actor = attachRigHierarchy19(actors[s], THREE);
-      const effFootLock = footLockIk ? (det.footLock || null) : null;
+      const effFootLock = isCut ? null : (footLockIk ? (det.footLock || null) : null);
       const useKalido = Boolean(
         globalThis.USE_KALIDOKIT ||
         (typeof document !== 'undefined' && document.getElementById('chkKalidokit')?.checked)
@@ -519,6 +520,7 @@ export function solveFrameActorsV2(actors, rawFrame, opts = {}) {
         zScale,
         footLock: effFootLock,
         rigSignals: det.rigSignals || null,
+        shotType: rawFrame.shotType || classifyFrameFraming(det.lm2d),
       };
       const m = (_kalidoSolver && useKalido && _kalidoSolver(actor, det.wlm, det.lm2d, poseOpts))
         || solveSingleActorPose(actor, det.wlm, det.lm2d, poseOpts);

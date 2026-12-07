@@ -1,7 +1,10 @@
 import * as THREE from '../../vendor/three/build/three.module.js';
 import rigConfig from '../../rig_config.json' with { type: 'json' };
 import { QuaternionOneEuroFilter, smoothstep } from './motion_filters.js';
-import { LIMB_CONF_THRESHOLD, resetPoseHoldState, setGroupConfidenceOnly, updateGroupHold } from './pose_hold.js';
+import { LIMB_CONF_THRESHOLD, resetPoseHoldState, shouldSolveGroupForShot, updateGroupHold } from './pose_hold.js';
+import { resetShotRootState, updateShotRootPos } from './shot_root.js';
+import { resetLimbHypotheses, chooseFrontBackCandidate } from './limb_hypothesis.js';
+import { isLandmarkInFrame, solveBlockyArmBasis } from './blocky_arm_solver.js';
 
 export const RIG_CONFIG = rigConfig;
 export const ROBLOX_STUD_SCALE = rigConfig.ROBLOX_STUD_SCALE;
@@ -1183,12 +1186,17 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
   if (!actorState.lastPoles || isCut) {
     actorState.lastPoles = { armL: null, armR: null, legL: null, legR: null };
   }
-  if (isCut) resetPoseHoldState(actorState);
-  setGroupConfidenceOnly(actorState, 'head', vis(0));
-  setGroupConfidenceOnly(actorState, 'torso', Math.min(vis(11), vis(12), vis(23), vis(24)));
-
-
-
+  if (isCut) {
+    resetPoseHoldState(actorState);
+    resetShotRootState(actorState);
+    resetLimbHypotheses(actorState);
+  }
+  const shotType = opts.shotType || 'FULL';
+  const headConf = shouldSolveGroupForShot('head', shotType, vis(0)) ? vis(0) : 0;
+  updateGroupHold(actorState, 'head', headConf, Q, { neck: ID_QUAT, head: ID_QUAT }, adaptiveSlerp, { relaxAlpha, snapInstant });
+  const torsoRawConf = Math.min(vis(11), vis(12), vis(23), vis(24));
+  const torsoConf = shouldSolveGroupForShot('torso', shotType, torsoRawConf) ? torsoRawConf : 0;
+  updateGroupHold(actorState, 'torso', torsoConf, Q, { lowerTorso: ID_QUAT, midTorso: ID_QUAT, upperTorso: ID_QUAT }, adaptiveSlerp, { relaxAlpha, snapInstant });
 
   const restLeftArmQ = new THREE.Quaternion().setFromAxisAngle(FWD_VEC, 0.06);
   const restRightArmQ = new THREE.Quaternion().setFromAxisAngle(FWD_VEC, -0.06);
@@ -1219,10 +1227,11 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
       [laKey]: ID_QUAT,
       [handKey]: ID_QUAT,
     };
-    const hasUA = vis(shIdx) >= LIMB_CONF_THRESHOLD && vis(elIdx) >= LIMB_CONF_THRESHOLD;
-    const hasLA = hasUA && vis(wrIdx) >= LIMB_CONF_THRESHOLD;
+    const hasUA = vis(shIdx) >= LIMB_CONF_THRESHOLD && vis(elIdx) >= LIMB_CONF_THRESHOLD && (!lm2d || (isLandmarkInFrame(lm2d, shIdx) && isLandmarkInFrame(lm2d, elIdx)));
+    const hasLA = hasUA && vis(wrIdx) >= LIMB_CONF_THRESHOLD && (!lm2d || isLandmarkInFrame(lm2d, wrIdx));
+    const allowArm = shouldSolveGroupForShot(armGroup, shotType, Math.min(vis(shIdx), vis(elIdx)));
 
-    if (!hasUA) {
+    if (!allowArm || !hasUA) {
       updateGroupHold(actorState, armGroup, 0, Q, armRestQuats, adaptiveSlerp, { relaxAlpha, snapInstant });
       return;
     }
@@ -1251,15 +1260,21 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
     Q[clavKey].set(0, 0, 0, 1);
     const qClavWorld = qUpperWorld.clone();
     const poleSig = sig?.poles?.[poleSlot] ? sanitizeVec3(sig.poles[poleSlot], [0, 0, -1]) : null;
-    const armRes = solveTwoBoneLimb(shPos, elUse, wrUse, qClavWorld, {
-      isLeg: false,
-      hasLower: hasLA,
-      poleWorldHint: poleSig,
-      lastPoleLocal: actorState.lastPoles[poleSlot],
-    });
-    actorState.lastPoles[poleSlot] = armRes.poleLocal;
-
-    adaptiveSlerp(Q[uaKey], armRes.qUpper, alpha, snapInstant);
+    const limbCfg = { isLeg: false, hasLower: hasLA, poleWorldHint: poleSig, lastPoleLocal: actorState.lastPoles[poleSlot] };
+    let armRes = solveBlockyArmBasis(shPos, elUse, wrUse, qClavWorld, actorState.lastPoles[poleSlot], { hasLower: hasLA, depthScale: opts.armDepthScale ?? 0.65 }) || solveTwoBoneLimb(shPos, elUse, wrUse, qClavWorld, limbCfg);
+    if (hasLA && Math.abs(wrPos.x) < 0.26 && Math.abs(wrPos.z) < 0.08) {
+      const wrF = wrUse.clone().setZ(Math.abs(wrUse.z) + 0.08);
+      const wrB = wrUse.clone().setZ(-Math.abs(wrUse.z) - 0.08);
+      const resF = solveTwoBoneLimb(shPos, elUse, wrF, qClavWorld, limbCfg);
+      const resB = solveTwoBoneLimb(shPos, elUse, wrB, qClavWorld, limbCfg);
+      const picked = chooseFrontBackCandidate(actorState, armGroup, { ...resF, wristPos3D: wrF, elbowPos3D: elUse }, { ...resB, wristPos3D: wrB, elbowPos3D: elUse }, { prevQUpper: Q[uaKey], prevQLower: Q[laKey], torsoEllipsoid: { cx: 0, cy: 0.25, cz: 0, rx: 0.22, ry: 0.34, rz: 0.14 }, userOverride: opts.limbOverrides?.[armGroup] || null });
+      armRes = picked.candidate;
+      if (!actorState.limbAmbiguous) actorState.limbAmbiguous = {};
+      actorState.limbAmbiguous[armGroup] = picked.ambiguous;
+    }
+    actorState.lastPoles[poleSlot] = armRes.bendDirLocal || armRes.poleLocal;
+    const qUaTarget = clampSwingTwist(armRes.qUpper, DOWN_VEC, -1.15, 1.15);
+    adaptiveSlerp(Q[uaKey], qUaTarget, alpha, snapInstant);
     adaptiveSlerp(Q[laKey], armRes.qLower, alpha, snapInstant);
     Q[handKey].set(0, 0, 0, 1);
     updateGroupHold(actorState, armGroup, Math.min(vis(shIdx), vis(elIdx)), Q, armRestQuats, adaptiveSlerp, { relaxAlpha, snapInstant });
@@ -1267,9 +1282,6 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
 
   solveArmSide('L');
   solveArmSide('R');
-
-
-
 
   const solveLegSide = (side) => {
     const isLeft = side === 'L';
@@ -1290,10 +1302,11 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
 
     const legGroup = isLeft ? 'leftLeg' : 'rightLeg';
     const legRestQuats = { [ulKey]: ID_QUAT, [llKey]: ID_QUAT, [footKey]: ID_QUAT };
-    const hasUL = vis(hipIdx) >= LIMB_CONF_THRESHOLD && vis(kneeIdx) >= LIMB_CONF_THRESHOLD;
+    const hasUL = vis(hipIdx) >= LIMB_CONF_THRESHOLD && vis(kneeIdx) >= LIMB_CONF_THRESHOLD && (!lm2d || (isLandmarkInFrame(lm2d, hipIdx) && isLandmarkInFrame(lm2d, kneeIdx)));
     const hasLL = hasUL && vis(ankIdx) >= LIMB_CONF_THRESHOLD;
+    const allowLeg = shouldSolveGroupForShot(legGroup, shotType, Math.min(vis(hipIdx), vis(kneeIdx)));
 
-    if (!hasUL) {
+    if (!allowLeg || !hasUL) {
       updateGroupHold(actorState, legGroup, 0, Q, legRestQuats, adaptiveSlerp, { relaxAlpha, snapInstant });
       return 0;
     }
@@ -1343,20 +1356,20 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
 
   const hasFeet = vis(27) >= 0.38 || vis(28) >= 0.38;
   const isExtremeCloseUp = !hasShoulders && !hasHips;
-  const zDepth = isExtremeCloseUp
+  const zRaw = isExtremeCloseUp
     ? 0.0
     : hasFeet
       ? clamp((maxY - 0.85) * 2.8, -1.8, 0.8)
       : clamp((0.52 - hRatio) * 3.8, -2.8, 0.9);
-  const xWorld = isExtremeCloseUp
-    ? (lm2d?.[0]?.x !== undefined ? (lm2d[0].x - 0.5) * 1.6 : 0)
-    : (anchorX - 0.5) * (4.6 + Math.max(0, -zDepth) * 0.65);
-
   const avgKnee = 0.5 * (lKneeBend + rKneeBend);
-  const hasLUL = vis(23) >= 0.36 && vis(25) >= 0.36;
-  const hasRUL = vis(24) >= 0.36 && vis(26) >= 0.36;
-  const squatDrop = (hasLUL || hasRUL) ? -clamp((1 - Math.cos(avgKnee * 0.68)) * 0.72, 0.0, 0.58) : 0.0;
-  const yWorld = isExtremeCloseUp ? 0.0 : (hasHips ? clamp((0.60 - anchorY) * 0.55 + squatDrop, -0.58, 0.55) : 0.0);
+  const squatDrop = ((vis(23) >= 0.36 && vis(25) >= 0.36) || (vis(24) >= 0.36 && vis(26) >= 0.36)) ? -clamp((1 - Math.cos(avgKnee * 0.68)) * 0.72, 0.0, 0.58) : 0.0;
+  const [xWorld, yWorld, zDepth] = updateShotRootPos(actorState, {
+    anchorX: isExtremeCloseUp ? (lm2d?.[0]?.x ?? 0.5) : anchorX,
+    anchorY, zRaw, hasHips, hasShoulders, isExtremeCloseUp, squatDrop,
+    shWidth2d: hasShoulders ? Math.abs((lm2d?.[11]?.x ?? 0.5) - (lm2d?.[12]?.x ?? 0.5)) : 0,
+    torsoH2d: (hasShoulders && hasHips) ? Math.abs(anchorY - (((lm2d?.[11]?.y ?? 0.35) + (lm2d?.[12]?.y ?? 0.35)) * 0.5)) : 0,
+    zConf: hasFeet ? Math.max(vis(27), vis(28)) : (hasHips ? Math.min(vis(23), vis(24)) : 0),
+  });
 
   const d = footLock && Array.isArray(footLock.rootDelta) ? footLock.rootDelta : [0, 0, 0];
   lerpVec3(actorState.pose.rootPos, [

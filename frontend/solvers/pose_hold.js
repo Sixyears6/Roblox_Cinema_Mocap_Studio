@@ -30,6 +30,22 @@ export function resetPoseHoldState(actorState) {
   }
 }
 
+export function shouldSolveGroupForShot(groupName, shotType, conf = 1.0) {
+  if (!shotType || shotType === 'FULL' || shotType === 'WIDE') return true;
+  if (shotType === 'EXTREME_CLOSEUP' || shotType === 'CLOSEUP') {
+    if (groupName === 'head') return true;
+    if (groupName === 'torso') return (Number.isFinite(conf) ? conf : 0) >= 0.45;
+    return false;
+  }
+  if (shotType === 'MEDIUM') {
+    if (groupName === 'leftLeg' || groupName === 'rightLeg') {
+      return (Number.isFinite(conf) ? conf : 0) >= 0.45;
+    }
+    return true;
+  }
+  return true;
+}
+
 export function setGroupConfidenceOnly(actorState, groupName, conf) {
   if (!actorState) return;
   ensurePoseHoldStore(actorState);

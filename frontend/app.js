@@ -21,6 +21,7 @@ import {
   formatSmplHealthStatus,
 } from './solvers/studio_bridge.js';
 import { renderKfTimeline, computeScrubTimeFromClientX } from './timeline_ui.js';
+import { updateRigConfidenceColors } from './confidence_overlay.js';
 
 
 let mediaPipeVisionPromise = null;
@@ -74,6 +75,9 @@ const el = {
   selMaxActors: document.getElementById('selMaxActors'),
   chkDepth: document.getElementById('chkDepth'),
   chkRsi: document.getElementById('chkRsi'),
+  chkConfOverlay: document.getElementById('chkConfOverlay'),
+  btnToggleLimbSide: document.getElementById('btnToggleLimbSide'),
+  btnConfirmLearn: document.getElementById('btnConfirmLearn'),
   chkFootLockIk: document.getElementById('chkFootLockIk'),
   rsiStrip: document.getElementById('rsiStrip'),
   chkAutoCam: document.getElementById('chkAutoCam'),
@@ -1760,8 +1764,8 @@ async function runRtmw3dServerScan() {
       start_sec: startSec,
       end_sec: endSec,
       fast_track: true,
-      use_rsi: el.chkRsi ? el.chkRsi.checked : true,
-      use_depth: el.chkDepth ? el.chkDepth.checked : false,
+      use_rsi: el.chkRsi ? el.chkRsi.checked : false,
+      use_depth: (typeof batchQueue !== 'undefined' && batchQueue.length > 1) ? false : (el.chkDepth ? el.chkDepth.checked : false),
       video_style: el.selVideoStyle?.value || 'auto',
       mode: scanMode,
       one_euro_min_cutoff: oe.minCutoff,
@@ -3552,6 +3556,24 @@ el.kfTimelineCanvas?.addEventListener('pointermove', (ev) => {
 });
 el.kfTimelineCanvas?.addEventListener('pointerup', () => { timelineDragging = false; });
 el.kfTimelineCanvas?.addEventListener('pointercancel', () => { timelineDragging = false; });
+el.chkConfOverlay?.addEventListener('change', () => {
+  const on = Boolean(el.chkConfOverlay.checked);
+  for (const a of (actors || [])) updateRigConfidenceColors(a?.rig, a?.groupConfidence, on);
+});
+el.btnToggleLimbSide?.addEventListener('click', () => {
+  const cur = capturedFrames[kfCurrentIdx];
+  if (!cur) return;
+  const sid = cur.shotId ?? 0;
+  const nextSide = (cur.limbOverrides?.leftArm === 'back') ? 'front' : 'back';
+  for (let i = kfCurrentIdx; i < capturedFrames.length; i++) {
+    if (i > kfCurrentIdx && (capturedFrames[i].cut || (capturedFrames[i].shotId ?? 0) !== sid)) break;
+    capturedFrames[i].limbOverrides = { ...(capturedFrames[i].limbOverrides || {}), leftArm: nextSide };
+  }
+  if (typeof drawKfTimeline === 'function') drawKfTimeline();
+});
+el.btnConfirmLearn?.addEventListener('click', () => {
+  if (typeof fetch === 'function') fetch('/api/rsi_confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmed: true, idx: kfCurrentIdx }) }).catch(() => {});
+});
 window.addEventListener('resize', drawKfTimeline);
 el.selScanFps?.addEventListener('change', refreshScanFpsHint);
 el.trimStart?.addEventListener('input', refreshScanFpsHint);
