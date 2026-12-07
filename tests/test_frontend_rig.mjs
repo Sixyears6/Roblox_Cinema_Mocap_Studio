@@ -1134,43 +1134,55 @@ test('Phase 3 regression: flat 69-float SMPL body_pose, non-unit aimWithPole pol
   assertFiniteUnitQuats(kpActor, 'cross_body_clearance');
 });
 
-test('Phase 1a: Confidence-aware Pose Hold holds occluded arm for 10 frames and resets on isCut', () => {
+test('Phase 1a: Confidence-aware Pose Hold holds occluded arm for 10 frames, decays after 18, and resets on isCut', () => {
   const actor = makeFreshActor();
-  const lmRaised = buildSyntheticLandmarks({
-    11: [0.22, 0.35, 0.0],
-    13: [0.22, 0.65, -0.25],
-    15: [0.22, 0.85, -0.30],
-  });
-  for (const idx of [11, 13, 15]) {
-    lmRaised.wlm[idx].visibility = 0.95;
-    lmRaised.lm2d[idx].visibility = 0.95;
-  }
+  const raisedPts = {
+    11: new THREE.Vector3(0.20, 0.52, 0.0),
+    13: new THREE.Vector3(0.22, 0.68, 0.25),
+    15: new THREE.Vector3(0.22, 0.85, 0.35),
+  };
+  const lmRaised = buildSyntheticLandmarks(raisedPts, { 11: 0.95, 13: 0.95, 15: 0.95 });
   for (let i = 0; i < 3; i++) {
     solveSingleActorPose(actor, lmRaised.wlm, lmRaised.lm2d, { alpha: 1.0, snapInstant: true, isCut: false, zScale: 1.0 });
   }
-  const qRaised = actor.quats.leftUpperArm.clone();
+  const qRaisedUA = actor.quats.leftUpperArm.clone();
+  const qRaisedLA = actor.quats.leftLowerArm.clone();
   assert.equal(actor.groupConfidence.leftArm.state, 'observed');
+  assert.ok(
+    qRaisedUA.angleTo(new THREE.Quaternion()) > 0.4,
+    `Expected raised leftUpperArm > 0.4 rad from identity, got ${qRaisedUA.angleTo(new THREE.Quaternion()).toFixed(4)}`
+  );
 
-  const lmOccluded = buildSyntheticLandmarks({
-    11: [0.22, 0.35, 0.0],
-    13: [0.22, 0.65, -0.25],
-    15: [0.22, 0.85, -0.30],
-  });
-  for (const idx of [11, 13, 15]) {
-    lmOccluded.wlm[idx].visibility = 0.05;
-    lmOccluded.lm2d[idx].visibility = 0.05;
-  }
+  const lmOccluded = buildSyntheticLandmarks(raisedPts, { 11: 0.05, 13: 0.05, 15: 0.05 });
   for (let i = 0; i < 10; i++) {
     solveSingleActorPose(actor, lmOccluded.wlm, lmOccluded.lm2d, { alpha: 0.4, snapInstant: false, isCut: false, zScale: 1.0 });
   }
   assert.equal(actor.groupConfidence.leftArm.state, 'held');
   assert.equal(actor.groupConfidence.leftArm.missedFrames, 10);
   assert.ok(
-    actor.quats.leftUpperArm.angleTo(qRaised) < 0.05,
-    `Expected held leftUpperArm within 0.05 rad of qRaised, got ${actor.quats.leftUpperArm.angleTo(qRaised).toFixed(4)}`
+    actor.quats.leftUpperArm.angleTo(qRaisedUA) < 0.05,
+    `Expected held leftUpperArm within 0.05 rad of qRaisedUA, got ${actor.quats.leftUpperArm.angleTo(qRaisedUA).toFixed(4)}`
+  );
+  assert.ok(
+    actor.quats.leftLowerArm.angleTo(qRaisedLA) < 0.05,
+    `Expected held leftLowerArm within 0.05 rad of qRaisedLA, got ${actor.quats.leftLowerArm.angleTo(qRaisedLA).toFixed(4)}`
   );
 
-  solveSingleActorPose(actor, lmOccluded.wlm, lmOccluded.lm2d, { alpha: 0.4, snapInstant: false, isCut: true, zScale: 1.0 });
+  for (let i = 0; i < 10; i++) {
+    solveSingleActorPose(actor, lmOccluded.wlm, lmOccluded.lm2d, { alpha: 0.4, snapInstant: false, isCut: false, zScale: 1.0 });
+  }
+  assert.equal(actor.groupConfidence.leftArm.state, 'decaying');
+  assert.equal(actor.groupConfidence.leftArm.missedFrames, 20);
+  assert.ok(
+    actor.quats.leftUpperArm.angleTo(qRaisedUA) > 0.05,
+    `Expected decaying leftUpperArm > 0.05 rad from qRaisedUA, got ${actor.quats.leftUpperArm.angleTo(qRaisedUA).toFixed(4)}`
+  );
+
+  solveSingleActorPose(actor, lmOccluded.wlm, lmOccluded.lm2d, { alpha: 0.4, snapInstant: true, isCut: true, zScale: 1.0 });
   assert.equal(actor.groupConfidence.leftArm.state, 'rest');
   assert.equal(actor.groupConfidence.leftArm.missedFrames, 1);
+  assert.ok(
+    actor.quats.leftUpperArm.angleTo(qRaisedUA) > 0.3,
+    `Expected reset leftUpperArm > 0.3 rad from qRaisedUA, got ${actor.quats.leftUpperArm.angleTo(qRaisedUA).toFixed(4)}`
+  );
 });
