@@ -698,3 +698,10 @@
 .tab-pane:not(.active) {
   content-visibility: hidden;
 }
+
+/* Trạng thái MediaPipe Local (engine_select.js): viền theo tone loading/ready/error */
+#mpEngineStatus { border-left: 3px solid transparent; }
+#mpEngineStatus[data-tone="busy"] { border-left-color: var(--accent); }
+#mpEngineStatus[data-tone="ok"] { border-left-color: var(--ok); }
+#mpEngineStatus[data-tone="warn"] { border-left-color: var(--warn); }
+#mpEngineStatus[data-tone="error"] { border-left-color: var(--danger); color: var(--danger); }

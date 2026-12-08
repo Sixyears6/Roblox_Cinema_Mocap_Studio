@@ -188,6 +188,11 @@
                       <option value="mediapipe">MediaPipe Local (Offline)</option>
                     </select>
                   </div>
+                  <div id="mpEngineStatus" role="status" aria-live="polite" data-tone="idle" style="font-size:11px;padding:3px 6px;border-radius:4px;line-height:1.35;background:rgba(255,255,255,0.03);">MediaPipe Local: chưa khởi tạo.</div>
+                  <div class="prop-row" style="flex-wrap:wrap;gap:4px;">
+                    <button id="btnMpRetry" type="button" hidden>Thử khởi tạo lại MediaPipe</button>
+                    <button id="btnMpFallback" type="button" class="ochre" hidden title="Chạy Local RTMW3D cho lần quét này; lựa chọn engine giữ nguyên">Chạy RTMW3D lần này</button>
+                  </div>
                   <div id="fusionPassBadge" style="font-size:11px;color:var(--muted);padding:3px 6px;background:rgba(255,255,255,0.03);border-radius:4px;line-height:1.35;">Đang kiểm tra trạng thái 3 nguồn Auto Fusion...</div>
                   <div class="prop-row" style="flex-wrap:wrap;gap:4px;">
                     <button id="btnImportSmpl" type="button">Nhập SMPL (.npz/.json)</button>

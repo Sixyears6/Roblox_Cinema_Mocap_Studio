@@ -32,9 +32,11 @@ jobs:
         run: |
           node --test tests/test_frontend_rig.mjs
           node --test tests/test_challenger_regressions.mjs
+          node --test tests/test_mediapipe_engine.mjs
 
       - name: Run Backend Pure-Python Unit Tests
         run: |
           python -m unittest -v tests/test_phase1_mocap_v2.py
           python -m unittest -v tests/test_motion_filters.py
           python -m unittest -v tests/test_challenger_regressions.py
+          python -m unittest -v tests/test_static_mime.py
