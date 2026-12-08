@@ -1,5 +1,6 @@
 import base64
 import ctypes
+import importlib.util
 import hashlib
 import json
 import os
@@ -269,7 +270,8 @@ class TestE2EAndResources(unittest.TestCase):
                 s.bind(("127.0.0.1", 0))
                 cdp_port = s.getsockname()[1]
 
-            with tempfile.TemporaryDirectory() as td:
+            # Edge headless có thể còn giữ file cache trong profile tạm lúc xóa (WinError 32): bỏ qua lỗi dọn dẹp, không bỏ qua kiểm tra.
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
                 proc = subprocess.Popen(
                     [
                         str(EDGE_EXE),
@@ -364,6 +366,12 @@ class TestE2EAndResources(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+    # Chạy pipeline RTMW3D thật: cần rtmlib (và model ONNX tải lần đầu). Máy/CI không có rtmlib thì bỏ qua có lý do,
+    # thay vì báo lỗi ModuleNotFoundError như một lỗi code.
+    @unittest.skipUnless(
+        importlib.util.find_spec("rtmlib") is not None,
+        "rtmlib not installed: AC7 runs the real RTMW3D pipeline (pip install rtmlib + model download); run it on the studio machine",
+    )
     def test_ac7_pipeline_vram_and_ram_resource_bounds(self):
         vram_before, vram_total = _query_gpu_vram_mib()
         if vram_total is not None:
