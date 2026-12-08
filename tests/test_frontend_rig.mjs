@@ -113,7 +113,7 @@ function makeFreshActor() {
     pose[k] = [0, 0, 0];
     rig[k] = new THREE.Group();
   }
-  return { id: 0, baseRootY: 1.0, active: true, rig, quats, pose };
+  return { id: 0, baseRootY: RIG_CONFIG.boneLengths.baseRootY, active: true, rig, quats, pose };
 }
 
 let maxNormDevSeen = 0;

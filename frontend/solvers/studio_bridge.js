@@ -526,6 +526,7 @@ export function solveFrameActorsV2(actors, rawFrame, opts = {}) {
         rigSignals: det.rigSignals || null,
         shotType: rawFrame.shotType || classifyFrameFraming(det.lm2d),
         limbOverrides: rawFrame.limbOverrides || opts.limbOverrides || null,
+        otherActors: solvedMeta.map((o) => ({ rootPos: actors[o.slot]?.pose?.rootPos, Q: actors[o.slot]?.quats, rigConfig: RIG_CONFIG })),
       };
       const useOpenRig = Boolean(opts.useOpenRigIk || globalThis.USE_OPENRIG_IK || (typeof document !== 'undefined' && document.getElementById('chkOpenRigIk')?.checked));
       const m = (_kalidoSolver && useKalido && _kalidoSolver(actor, det.wlm, det.lm2d, poseOpts))

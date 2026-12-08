@@ -4,6 +4,7 @@ export function renderKfTimeline(state) {
     capturedFrames = [],
     fps = 12,
     lastAuditFlags = [],
+    manualQaFlags = [],
     userMarkedKeys = [],
     timelinePlayheadSec,
     kfCurrentIdx = 0,
@@ -129,8 +130,16 @@ export function renderKfTimeline(state) {
   };
 
   for (const fl of lastAuditFlags) {
-    const fi = capturedFrames.findIndex((fr) => Math.abs(fr.t - fl.t) < 0.04);
+    const fi = Number.isInteger(fl.frameIdx) && fl.frameIdx >= 0 && fl.frameIdx < capturedFrames.length
+      ? fl.frameIdx
+      : capturedFrames.findIndex((fr) => Math.abs(fr.t - fl.t) < 0.05);
     if (fi >= 0) drawDiamond(idxToX(fi), trackY, 4.5, '#e05252', '#181817');
+  }
+  for (const mf of manualQaFlags) {
+    const fi = Number.isInteger(mf.frameIdx) && mf.frameIdx >= 0 && mf.frameIdx < capturedFrames.length
+      ? mf.frameIdx
+      : capturedFrames.findIndex((fr) => Math.abs(fr.t - mf.t) < 0.05);
+    if (fi >= 0) drawDiamond(idxToX(fi), trackY - 7, 5.6, '#ff5c8a', '#ffffff');
   }
   for (const fi of userMarkedKeys) {
     if (fi >= 0 && fi < capturedFrames.length) drawDiamond(idxToX(fi), trackY, 5.2, '#f5b041', '#181817');

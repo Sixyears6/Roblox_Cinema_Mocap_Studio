@@ -188,6 +188,7 @@
                       <option value="mediapipe">MediaPipe Local (Offline)</option>
                     </select>
                   </div>
+                  <div id="fusionPassBadge" style="font-size:11px;color:var(--muted);padding:3px 6px;background:rgba(255,255,255,0.03);border-radius:4px;line-height:1.35;">Đang kiểm tra trạng thái 3 nguồn Auto Fusion...</div>
                   <div class="prop-row" style="flex-wrap:wrap;gap:4px;">
                     <button id="btnImportSmpl" type="button">Nhập SMPL (.npz/.json)</button>
                     <input type="file" id="smplFileInput" accept=".npz,.json" hidden />
@@ -328,6 +329,21 @@
                     <button id="btnApplyAiFixes" type="button" class="primary" disabled title="Áp file fixes.json đang chọn vào mocap.">Nạp file fixes.json</button>
                   </div>
                   <div id="ppAiStatus" role="status" aria-live="polite">Chưa thao tác. Bạn tự soi khung xương 2D, màu độ tin cậy khớp và chỉnh tay trực tiếp.</div>
+                  <div class="prop-row" style="flex-wrap:wrap;gap:4px;margin-top:4px;">
+                    <select id="ppManualKind" style="flex:1;min-width:125px;" aria-label="Loại lỗi thủ công" disabled>
+                      <option value="Lật tay / Vai sai">Lật tay / Vai sai</option>
+                      <option value="Tay xuyên thân">Tay xuyên thân</option>
+                      <option value="Chìm sàn / Lơ lửng">Chìm sàn / Lơ lửng</option>
+                      <option value="Tráo ID nhân vật">Tráo ID nhân vật</option>
+                      <option value="Giật khớp / Sai góc">Giật khớp / Sai góc</option>
+                      <option value="Khác">Khác</option>
+                    </select>
+                    <input type="text" id="ppManualNote" placeholder="Ghi chú lỗi frame này..." style="flex:1;min-width:120px;" aria-label="Ghi chú lỗi thủ công" disabled />
+                  </div>
+                  <div class="grid-2">
+                    <button id="btnAddManualFlag" type="button" class="primary" disabled title="Lưu lỗi tự đánh dấu vào frame đang xem và ghim lên thanh keyframe.">+ Thêm lỗi tại frame này</button>
+                    <button id="btnClearManualFlags" type="button" disabled title="Xóa toàn bộ lỗi tự thêm của clip hiện tại.">Xóa lỗi tự thêm</button>
+                  </div>
                   <div id="ppFlagList">Dùng timeline để nhảy tới các điểm cắt cảnh hoặc cờ giao cắt.</div>
                 </div>
               </details>

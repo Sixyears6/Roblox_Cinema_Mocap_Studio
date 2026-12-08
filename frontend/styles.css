@@ -691,16 +691,6 @@
     }
 
 
-#geminiPromptOut {
-  width: 100%;
-  font: 11px/1.45 'Cascadia Mono', 'Consolas', ui-monospace, monospace;
-  resize: vertical;
-  background: #141413;
-  color: #e8e6df;
-  border: 1px solid #353531;
-  border-radius: 4px;
-  padding: 6px 8px;
-}
 #ppFlagList {
   content-visibility: auto;
   contain-intrinsic-size: auto 120px;

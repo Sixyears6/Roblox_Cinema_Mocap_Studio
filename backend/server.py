@@ -1116,20 +1116,21 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
         if path == "/api/default_asset":
             default_blend = ASSETS_DIR / "mrxeno_r15_rig" / "MrXen0_R15RIG_v1.2.blend"
             default_glb = ASSETS_DIR / "mrxeno_r15_rig" / "MrXen0_R15RIG_v1.2.glb"
-            if default_blend.exists():
+            if default_blend.exists() or default_glb.exists():
+                primary = default_blend if default_blend.exists() else default_glb
                 self._send_json({
                     "ok": True,
                     "asset": {
                         "folder": "mrxeno_r15_rig",
-                        "primary_name": default_blend.name,
-                        "primary_ext": ".blend",
-                        "primary_path": str(default_blend),
-                        "primary_url": "/assets/mrxeno_r15_rig/MrXen0_R15RIG_v1.2.blend",
+                        "primary_name": primary.name,
+                        "primary_ext": primary.suffix.lower(),
+                        "primary_path": str(primary),
+                        "primary_url": f"/assets/mrxeno_r15_rig/{primary.name}",
                         "preview_glb_url": "/assets/mrxeno_r15_rig/MrXen0_R15RIG_v1.2.glb" if default_glb.exists() else None,
                     },
                 })
             else:
-                self._send_json({"ok": False})
+                self._send_json({"ok": False, "error": "Missing MrXen0_R15RIG_v1.2.glb"})
             return
 
         if path == "/api/scene_set":

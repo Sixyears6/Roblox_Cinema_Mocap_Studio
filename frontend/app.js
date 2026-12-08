@@ -23,8 +23,18 @@ import {
 import { renderKfTimeline, computeScrubTimeFromClientX } from './timeline_ui.js';
 import { syncActorsConfidenceOverlay, toggleLimbOverrideInShot, swapActorIdsInShot } from './confidence_overlay.js';
 import { segmentFramesIntoShots } from './solvers/shot_framing.js';
-import { initOfflineMediaPipe, runOfflineMediaPipeVideoPass } from './mediapipe_offline.js';
+import { probeLocalMediaPipeAssets, initOfflineMediaPipe, runOfflineMediaPipeVideoPass } from './mediapipe_offline.js';
 import { fuseMultiEngineSequences } from './solvers/multi_engine_fusion.js';
+import {
+  findNearestFrameIndex,
+  saveManualQaState,
+  loadManualQaState,
+  createManualFlagEntry,
+  addManualFlag,
+  removeManualFlagById,
+  mergeAuditAndManualFlags,
+  formatFusionPassStatus,
+} from './manual_qa_flags.js';
 
 
 
@@ -108,6 +118,11 @@ const el = {
   btnPpStraightLegs: document.getElementById('btnPpStraightLegs'),
   btnPpUndo: document.getElementById('btnPpUndo'),
   ppFlagList: document.getElementById('ppFlagList'),
+  ppManualKind: document.getElementById('ppManualKind'),
+  ppManualNote: document.getElementById('ppManualNote'),
+  btnAddManualFlag: document.getElementById('btnAddManualFlag'),
+  btnClearManualFlags: document.getElementById('btnClearManualFlags'),
+  fusionPassBadge: document.getElementById('fusionPassBadge'),
 
   btnKfPrev: document.getElementById('btnKfPrev'),
   btnKfNext: document.getElementById('btnKfNext'),
@@ -389,7 +404,7 @@ function addBoneVisual(parent, length, dirY = -1, color = 0x94A3B8) {
 }
 
 function createR15Actor(slotIndex) {
-  const placeholderMeshes = [];
+  const placeholderMeshes = []; // Keep hidden; always render real MrXen0_R15RIG_v1.2.glb
   const root = new THREE.Group();
   root.position.set(0, 1.00, 0);
   root.visible = slotIndex === 0;
@@ -478,7 +493,7 @@ function createR15Actor(slotIndex) {
       root, lowerTorso, upperTorso, head,
       leftUpperArm, leftLowerArm, rightUpperArm, rightLowerArm,
       leftUpperLeg, leftLowerLeg, rightUpperLeg, rightLowerLeg,
-      placeholderMeshes,
+      placeholderMeshes: (placeholderMeshes.forEach((m) => { m.visible = false; }), placeholderMeshes),
     },
     quats: {
       lowerTorso: new THREE.Quaternion(),
@@ -1223,6 +1238,10 @@ const tmpQ = new THREE.Quaternion();
 function renderInterpolatedRtmFrame(tSec) {
   const n = rtmPlaybackSeq.length;
   if (n === 0) return;
+  if (capturedFrames.length > 0) {
+    kfCurrentIdx = findNearestFrameIndex(capturedFrames, tSec);
+    timelinePlayheadSec = tSec;
+  }
   let i0 = 0;
   for (let i = 0; i < n; i++) {
     if (rtmPlaybackSeq[i].t <= tSec) i0 = i;
@@ -1566,20 +1585,32 @@ function fileToBase64(file) {
 }
 
 async function loadDefaultRigAsset() {
+  const glbFallback = '/assets/mrxeno_r15_rig/MrXen0_R15RIG_v1.2.glb';
+  let glbUrl = glbFallback;
+  let rigLabel = 'MrXen0_R15RIG_v1.2.glb';
   try {
     const res = await fetch('/api/default_asset');
     const out = await res.json();
     if (out.ok && out.asset) {
       loadedRobloxAsset = out.asset;
-      el.btnLoadAsset.textContent = `Rig: ${out.asset.primary_name}`;
-      if (out.asset.preview_glb_url) {
-        new GLTFLoader().load(out.asset.preview_glb_url, (gltf) => {
-          attachRealAssetToAllActors(gltf.scene, true);
-          el.logLine.textContent = `Sẵn sàng Multi-Actor (1–4 nhân vật) bằng MESH THẬT ${out.asset.primary_name}!`;
-        });
-      }
+      rigLabel = out.asset.primary_name || rigLabel;
+      if (out.asset.preview_glb_url) glbUrl = out.asset.preview_glb_url;
     }
-  } catch {}
+  } catch (err) {
+    if (el.logLine) el.logLine.textContent = `Cảnh báo /api/default_asset (${err?.message || err}), nạp trực tiếp ${rigLabel}...`;
+  }
+  if (el.btnLoadAsset) el.btnLoadAsset.textContent = `Rig: ${rigLabel}`;
+  new GLTFLoader().load(
+    glbUrl,
+    (gltf) => {
+      attachRealAssetToAllActors(gltf.scene, true);
+      if (el.logLine) el.logLine.textContent = `Sẵn sàng Multi-Actor (1–4 nhân vật) bằng MESH THẬT ${rigLabel}!`;
+    },
+    undefined,
+    (err) => {
+      if (el.logLine) el.logLine.textContent = `Lỗi nạp ${glbUrl}: ${err?.message || err}`;
+    }
+  );
 }
 loadDefaultRigAsset();
 
@@ -1629,6 +1660,7 @@ function loadVideoFile(file) {
   rtmPlaybackSeq = [];
   capturedFrames = [];
   lastAuditFlags = [];
+  manualQaFlags = [];
   if (typeof userMarkedKeys !== 'undefined') userMarkedKeys.clear();
   kfCurrentIdx = 0;
   timelinePlayheadSec = null;
@@ -1864,6 +1896,8 @@ async function runRtmw3dServerScan() {
     if (capturedFrames.length > 2 && typeof postScanStabilizeAllActors === 'function') {
       postScanStabilizeAllActors();
     }
+    restorePersistedManualQa();
+    updateFusionPassBadge();
     el.mFrames.textContent = String(capturedFrames.length);
     el.progressFill.style.width = '100%';
     el.btnCapture.disabled = false;
@@ -2004,6 +2038,7 @@ el.oneEuroRange?.addEventListener('input', () => {
   if (el.oneEuroVal) el.oneEuroVal.textContent = Number(el.oneEuroRange.value).toFixed(2);
 });
 el.selEngine?.addEventListener('change', () => {
+  updateFusionPassBadge();
   if (!el.btnCapture) return;
   if (el.selEngine.value === 'cinema_smpl') el.btnCapture.textContent = 'Quét Cinema SMPL';
   else if (el.selEngine.value === 'auto_fusion') el.btnCapture.textContent = 'Quét Auto Fusion (GPU)';
@@ -2105,10 +2140,12 @@ el.btnExportRoblox.addEventListener('click', async () => {
 
 let ppUndoStack = [];
 let lastAuditFlags = [];
+let manualQaFlags = [];
 
 function enablePostProcessControls(enabled) {
   const btns = [
     el.btnAuditFrames, el.btnExportPostPkg, el.btnApplyAiFixes,
+    el.ppManualKind, el.ppManualNote, el.btnAddManualFlag, el.btnClearManualFlags,
     el.btnPpLeftFront, el.btnPpLeftBack, el.btnPpRightFront, el.btnPpRightBack,
     el.btnPpSmoothRange, el.btnPpDropArms, el.btnPpStraightLegs,
     el.btnKfPrev, el.btnKfNext, el.kfScrubber, el.kfJointSel,
@@ -2503,28 +2540,40 @@ function auditKeyframes(announce = false) {
       compact.push(fl);
     }
   }
-  lastAuditFlags = compact.slice(0, 16);
+  lastAuditFlags = compact.slice(0, 120);
   const scanned = capturedFrames.length;
-  if (lastAuditFlags.length === 0) {
-    el.ppFlagList.innerHTML = '<span style="color:var(--ok);">Không thấy tay xuyên thân, giật đột ngột, hay tay giơ/hạ ngược video.</span>';
-    if (announce) showPpNotice('ok', `Quét lỗi xong.\nĐã kiểm tra ${scanned} khung hình.\nKhông thấy tay xuyên thân, giật đột ngột, hay tay giơ/hạ ngược video.\nLưu ý: quét này không chứng minh cả tư thế đã giống video.`);
+  renderFlagListAndTimeline();
+  if (announce) {
+    const total = lastAuditFlags.length + manualQaFlags.length;
+    if (total === 0) {
+      showPpNotice('ok', `Quét lỗi xong (${scanned} khung hình). Không thấy lỗi tự động và chưa có lỗi tự thêm.`);
+    } else {
+      showPpNotice('warn', `Đã cập nhật ${lastAuditFlags.length} cờ tự động + ${manualQaFlags.length} lỗi tự thêm trên thanh keyframe.`);
+    }
+  }
+}
+
+function renderFlagListAndTimeline() {
+  if (!el.ppFlagList) return;
+  const merged = mergeAuditAndManualFlags(lastAuditFlags, manualQaFlags, 120);
+  if (merged.length === 0) {
+    el.ppFlagList.innerHTML = '<span style="color:var(--ok);">Chưa có lỗi nào được đánh dấu. Tua tới frame lỗi rồi bấm "+ Thêm lỗi tại frame này".</span>';
+    if (typeof drawKfTimeline === 'function') drawKfTimeline();
     return;
   }
-  const kinds = {};
-  for (const fl of lastAuditFlags) {
-    const key = String(fl.reason).replace(/\s*\([^)]*\)\s*$/, '');
-    kinds[key] = (kinds[key] || 0) + 1;
-  }
-  const kindText = Object.entries(kinds).map(([k, n]) => `${n} ${k.toLowerCase()}`).join(', ');
-  if (announce) showPpNotice('warn', `Quét lỗi xong.\nĐã kiểm tra ${scanned} khung hình, thấy ${lastAuditFlags.length} lỗi: ${kindText}.\nBấm từng dòng cam bên dưới để nhảy tới chỗ cần sửa.`);
-  el.ppFlagList.innerHTML = `<span style="color:var(--ochre);font-weight:600;">${lastAuditFlags.length} lỗi — bấm một dòng để nhảy tới và sửa:</span>`;
-  for (const fl of lastAuditFlags) {
+  el.ppFlagList.innerHTML = `<span style="color:var(--ochre);font-weight:600;">${merged.length} cờ lỗi (${manualQaFlags.length} tự thêm · ${lastAuditFlags.length} tự động) — bấm để nhảy tới:</span>`;
+  for (const fl of merged) {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:4px;align-items:center;margin-top:3px;';
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.style.cssText = 'padding:2px 8px;font-size:11px;border-color:var(--ochre);color:var(--ochre);background:var(--ochre-bg);';
-    btn.textContent = `t=${fl.t.toFixed(2)}s · nhân vật A${fl.actor + 1} · ${fl.reason}`;
+    btn.style.cssText = fl.manual
+      ? 'flex:1;text-align:left;padding:2px 8px;font-size:11px;border-color:#ff5c8a;color:#ff9ebb;background:rgba(255,92,138,0.12);'
+      : 'flex:1;text-align:left;padding:2px 8px;font-size:11px;border-color:var(--ochre);color:var(--ochre);background:var(--ochre-bg);';
+    const tag = fl.manual ? '[Tự thêm]' : '[Tự động]';
+    btn.textContent = `${tag} t=${Number(fl.t).toFixed(2)}s · A${(fl.actor || 0) + 1} · ${fl.reason}`;
     btn.addEventListener('click', () => {
-      if (el.ppActorSel) el.ppActorSel.value = String(fl.actor);
+      if (el.ppActorSel) el.ppActorSel.value = String(fl.actor || 0);
       if (el.ppStartT) el.ppStartT.value = Math.max(0, fl.t - 0.15).toFixed(2);
       if (el.ppEndT) el.ppEndT.value = (fl.t + 0.15).toFixed(2);
       if (currentMediaKind === 'video') {
@@ -2533,13 +2582,88 @@ function auditKeyframes(announce = false) {
         el.refVideo.currentTime = fl.t;
         lastVideoScrubT = fl.t;
       }
+      kfCurrentIdx = Number.isInteger(fl.frameIdx) ? fl.frameIdx : findNearestFrameIndex(capturedFrames, fl.t);
       renderInterpolatedRtmFrame(fl.t);
+      if (typeof drawKfTimeline === 'function') drawKfTimeline();
       if (typeof syncTimelinePlayButton === 'function') syncTimelinePlayButton();
-      showPpNotice('info', `Đã nhảy tới ${fl.t.toFixed(2)} giây, nhân vật A${fl.actor + 1}.\nLỗi: ${fl.reason}.\nKhoảng sửa đã đặt ${el.ppStartT?.value || '?'}s – ${el.ppEndT?.value || '?'}s. Chọn nút sửa tay/chân ở trên nếu muốn sửa tay.`);
+      showPpNotice('info', `Đã nhảy tới ${Number(fl.t).toFixed(2)}s (frame #${kfCurrentIdx}) · ${fl.reason}`);
     });
-    el.ppFlagList.appendChild(btn);
+    row.appendChild(btn);
+    if (fl.manual && fl.id) {
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.textContent = '✕';
+      del.title = 'Xóa lỗi tự thêm này';
+      del.style.cssText = 'padding:2px 6px;font-size:11px;border-color:#ff5c8a;color:#ff9ebb;';
+      del.addEventListener('click', () => {
+        manualQaFlags = removeManualFlagById(manualQaFlags, fl.id);
+        saveManualQaState(currentVideoName, manualQaFlags, userMarkedKeys);
+        renderFlagListAndTimeline();
+      });
+      row.appendChild(del);
+    }
+    el.ppFlagList.appendChild(row);
   }
+  if (typeof drawKfTimeline === 'function') drawKfTimeline();
 }
+
+function restorePersistedManualQa() {
+  const loaded = loadManualQaState(currentVideoName);
+  manualQaFlags = loaded.manualFlags;
+  for (const idx of loaded.markedIndices) {
+    if (idx >= 0 && idx < capturedFrames.length) userMarkedKeys.add(idx);
+  }
+  renderFlagListAndTimeline();
+}
+
+function updateFusionPassBadge(mpStatus = null) {
+  if (!el.fusionPassBadge) return;
+  const mpOk = Boolean(poseLandmarker || mpStatus?.available);
+  const mpReason = mpStatus?.reason || (mpOk ? 'ok' : 'local_assets_missing');
+  const smplCount = Array.isArray(lastImportedSmplFrames) ? lastImportedSmplFrames.length : 0;
+  el.fusionPassBadge.textContent = formatFusionPassStatus({
+    engineChoice: el.selEngine?.value || 'auto_fusion',
+    mpAvailable: mpOk,
+    mpReason,
+    smplFramesCount: smplCount,
+  });
+}
+
+el.btnAddManualFlag?.addEventListener('click', () => {
+  if (capturedFrames.length === 0) {
+    showPpNotice('warn', 'Chưa có khung hình mocap. Hãy quét video trước rồi mới thêm lỗi.');
+    return;
+  }
+  const curT = Number.isFinite(timelinePlayheadSec)
+    ? timelinePlayheadSec
+    : (currentMediaKind === 'video' ? (el.refVideo.currentTime || 0) : Number(capturedFrames[kfCurrentIdx]?.t || 0));
+  const idx = findNearestFrameIndex(capturedFrames, curT);
+  kfCurrentIdx = idx;
+  const exactT = Number(capturedFrames[idx]?.t ?? curT);
+  const actor = parseInt(el.ppActorSel?.value || '0', 10) || 0;
+  const entry = createManualFlagEntry({
+    frameIdx: idx,
+    t: exactT,
+    actor,
+    kind: el.ppManualKind?.value || 'Lỗi thủ công',
+    note: el.ppManualNote?.value || '',
+  });
+  manualQaFlags = addManualFlag(manualQaFlags, entry);
+  userMarkedKeys.add(idx);
+  const saved = saveManualQaState(currentVideoName, manualQaFlags, userMarkedKeys);
+  if (el.ppManualNote) el.ppManualNote.value = '';
+  renderFlagListAndTimeline();
+  showPpNotice(saved.ok ? 'ok' : 'warn', saved.ok
+    ? `Đã lưu lỗi "${entry.reason}" tại ${exactT.toFixed(2)}s (frame #${idx}) lên thanh keyframe.`
+    : `Đã ghim lỗi tại ${exactT.toFixed(2)}s nhưng không lưu được bộ nhớ trình duyệt (${saved.reason}).`);
+});
+
+el.btnClearManualFlags?.addEventListener('click', () => {
+  manualQaFlags = [];
+  saveManualQaState(currentVideoName, manualQaFlags, userMarkedKeys);
+  renderFlagListAndTimeline();
+  showPpNotice('ok', 'Đã xóa toàn bộ lỗi tự thêm của clip hiện tại.');
+});
 el.btnPpUseNow?.addEventListener('click', () => {
   const curT = currentMediaKind === 'video' ? (el.refVideo.currentTime || 0) : 0;
   el.ppStartT.value = Math.max(0, curT - 0.20).toFixed(2);
@@ -2660,7 +2784,8 @@ el.btnExportPostPkg?.addEventListener('click', async () => {
       package_name: pkgNameRaw,
       scene: currentVideoName,
       range: { tStart: rStart, tEnd: rEnd },
-      flagged_frames: lastAuditFlags,
+      flagged_frames: mergeAuditAndManualFlags(lastAuditFlags, manualQaFlags, 120),
+      manual_flags: manualQaFlags,
       keyframes: leanKeyframes,
       snapshots: snaps,
     };
@@ -3378,6 +3503,7 @@ function drawKfTimeline() {
     capturedFrames,
     fps: scanFpsNow(),
     lastAuditFlags,
+    manualQaFlags,
     userMarkedKeys,
     timelinePlayheadSec,
     kfCurrentIdx,
@@ -3448,6 +3574,7 @@ el.btnKfMarkKey?.addEventListener('click', () => {
   if (capturedFrames.length === 0) return;
   if (userMarkedKeys.has(kfCurrentIdx)) userMarkedKeys.delete(kfCurrentIdx);
   else userMarkedKeys.add(kfCurrentIdx);
+  saveManualQaState(currentVideoName, manualQaFlags, userMarkedKeys);
   drawKfTimeline();
 });
 function getSortedAllKeyIndices() {
@@ -3502,3 +3629,7 @@ if (typeof ResizeObserver !== 'undefined') {
 }
 
 restoreLatestMocapFromServer();
+
+
+// Sync initial 3-pass Auto Fusion badge
+probeLocalMediaPipeAssets().then((mp) => updateFusionPassBadge(mp)).catch(() => updateFusionPassBadge());

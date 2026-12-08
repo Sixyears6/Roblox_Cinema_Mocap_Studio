@@ -94,9 +94,10 @@ export function computeFloorClampY(quats, rigConfig, baseRootY, currentOffsetY, 
   const kneeRY = hipY + rotDownY(qRL_U, ulLen);
   const footRY = kneeRY + rotDownY(qRL_L, llLen);
 
-  const minY = Math.min(kneeLY, footLY, kneeRY, footRY);
-  const floorClearance = 0.04;
-  if (minY < floorClearance) return safeNum(currentOffsetY, 0) + (floorClearance - minY);
-  if (snapToFloor && minY > floorClearance + 0.12) return safeNum(currentOffsetY, 0) - (minY - floorClearance) * 0.75;
+  const footClear = Number.isFinite(bl.footBottomOffset) ? bl.footBottomOffset : 0.105;
+  const kneeClear = Number.isFinite(bl.kneeBottomOffset) ? bl.kneeBottomOffset : 0.215;
+  const minSurfaceY = Math.min(footLY - footClear, footRY - footClear, kneeLY - kneeClear, kneeRY - kneeClear);
+  if (minSurfaceY < 0) return safeNum(currentOffsetY, 0) - minSurfaceY;
+  if (snapToFloor && minSurfaceY > 0.12) return safeNum(currentOffsetY, 0) - minSurfaceY * 0.75;
   return safeNum(currentOffsetY, 0);
 }
