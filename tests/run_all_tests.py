@@ -71,6 +71,21 @@ def main() -> int:
             "Regressions AC1-AC5",
         ),
         (
+            "Self-Collision Solver: NaN rollback, malformed inputs, multi-actor (Node.js ESM)",
+            ["node", "--test", str(TESTS_DIR / "test_self_collision_solver.mjs")],
+            "Hotfix A",
+        ),
+        (
+            "R15 Anatomy Fix (Node.js ESM)",
+            ["node", "--test", str(TESTS_DIR / "test_r15_anatomy_fix.mjs")],
+            "Anatomy",
+        ),
+        (
+            "Manual QA Flags (Node.js ESM)",
+            ["node", "--test", str(TESTS_DIR / "test_manual_qa_flags.mjs")],
+            "Manual QA",
+        ),
+        (
             "Challenger Regressions — Backend/Blender (unittest)",
             [py, "-m", "unittest", "-v", str(TESTS_DIR / "test_challenger_regressions.py")],
             "Regressions AC3-AC6",

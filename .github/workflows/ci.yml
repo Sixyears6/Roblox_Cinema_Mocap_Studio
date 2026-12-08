@@ -28,9 +28,12 @@ jobs:
       - name: Run Code Hygiene Guardrails
         run: python -m unittest -v tests/test_code_hygiene.py
 
-      - name: Run Frontend Rig & Challenger Tests (Node.js)
+      - name: Run Frontend Node.js Tests (rig, self-collision, anatomy, manual QA, challenger)
         run: |
           node --test tests/test_frontend_rig.mjs
+          node --test tests/test_self_collision_solver.mjs
+          node --test tests/test_r15_anatomy_fix.mjs
+          node --test tests/test_manual_qa_flags.mjs
           node --test tests/test_challenger_regressions.mjs
 
       - name: Run Backend Pure-Python Unit Tests
