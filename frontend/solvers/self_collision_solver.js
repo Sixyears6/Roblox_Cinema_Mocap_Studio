@@ -1,4 +1,8 @@
 import * as THREE from '../../vendor/three/build/three.module.js';
+import {
+  collisionJointKeys, diagHasIssues, isFiniteVec, isHealthyQuat, isQuatLike, lockDistalJoints,
+  newCollisionDiag, repairQuats, restoreSnapshot, snapshotQuats, warnCollisionOnce,
+} from './collision_guard.js';
 
 const DOWN_VEC = new THREE.Vector3(0, -1, 0);
 const LEFT_VEC = new THREE.Vector3(1, 0, 0);
@@ -21,42 +25,50 @@ function safeUnitQuat(q) {
   return n < 1e-8 ? new THREE.Quaternion() : new THREE.Quaternion(q.x / n, q.y / n, q.z / n, q.w / n);
 }
 
+// Số hữu hạn (num) / độ dài dương hợp lý (len) lấy từ config; sai kiểu, NaN, <= 1 cm đều dùng mặc định.
+const num = (v, fallback) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
+const len = (v, fallback) => (typeof v === 'number' && Number.isFinite(v) && v > 0.01 ? v : fallback);
+
 export function readCollisionDims(rigConfig = {}) {
-  const bl = rigConfig?.boneLengths || {};
-  const te = rigConfig?.torsoEllipsoid || {};
-  const clavX = Array.isArray(bl.clavicleOffset) ? Math.abs(bl.clavicleOffset[0]) : 0.4117;
-  const clavY = Array.isArray(bl.clavicleOffset) ? bl.clavicleOffset[1] : 0.5489;
-  const uaOffX = Array.isArray(bl.upperArmRestOffset) ? Math.abs(bl.upperArmRestOffset[0]) : 0.2058;
-  const hipX = Array.isArray(bl.hipOffset) ? Math.abs(bl.hipOffset[0]) : 0.2058;
-  const hipY = Array.isArray(bl.hipOffset) ? bl.hipOffset[1] : -0.0452;
+  const cfg = rigConfig && typeof rigConfig === 'object' ? rigConfig : {};
+  const bl = cfg.boneLengths && typeof cfg.boneLengths === 'object' ? cfg.boneLengths : {};
+  const te = cfg.torsoEllipsoid && typeof cfg.torsoEllipsoid === 'object' ? cfg.torsoEllipsoid : {};
+  // Mảng có phần tử thiếu/null/NaN không được coi là vector hợp lệ chỉ vì Array.isArray() đúng.
+  const clav = isFiniteVec(bl.clavicleOffset, 2) ? bl.clavicleOffset : [0.4117, 0.5489];
+  const uaOff = isFiniteVec(bl.upperArmRestOffset, 1) ? bl.upperArmRestOffset : [0.2058];
+  const hip = isFiniteVec(bl.hipOffset, 2) ? bl.hipOffset : [0.2058, -0.0452];
 
   return {
-    rx: Number.isFinite(te.rx) ? te.rx : 0.412,
-    ry: Number.isFinite(te.ry) ? te.ry : 0.330,
-    rz: Number.isFinite(te.rz) ? te.rz : 0.206,
+    rx: len(te.rx, 0.412),
+    ry: len(te.ry, 0.330),
+    rz: len(te.rz, 0.206),
     rBevel: 0.035,
-    chestY: Number.isFinite(te.chestY) ? te.chestY : 0.329,
+    chestY: num(te.chestY, 0.329),
     chestZ: 0.0,
-    torsoMargin: clamp(Number.isFinite(te.skinMargin) ? te.skinMargin : 0.020, 0.015, 0.025),
+    torsoMargin: clamp(num(te.skinMargin, 0.020), 0.015, 0.025),
     rHead: 0.240,
-    neckY: Number.isFinite(bl.neckY) ? bl.neckY : 0.6089,
+    neckY: num(bl.neckY, 0.6089),
     headMargin: 0.015,
-    rArm: Number.isFinite(bl.rArm) ? bl.rArm : 0.125,
-    upperArmLen: Number.isFinite(bl.UPPER_ARM_LEN) ? bl.UPPER_ARM_LEN : 0.2451,
-    lowerArmLen: Number.isFinite(bl.LOWER_ARM_LEN) ? bl.LOWER_ARM_LEN : 0.3958,
-    shoulderX: clavX + uaOffX,
-    clavY,
+    rArm: len(bl.rArm, 0.125),
+    upperArmLen: len(bl.UPPER_ARM_LEN, 0.2451),
+    lowerArmLen: len(bl.LOWER_ARM_LEN, 0.3958),
+    shoulderX: Math.abs(clav[0]) + Math.abs(uaOff[0]),
+    clavY: clav[1],
     limbMargin: 0.010,
-    rLeg: Number.isFinite(bl.rLeg) ? bl.rLeg : 0.145,
-    upperLegLen: Number.isFinite(bl.UPPER_LEG_LEN) ? bl.UPPER_LEG_LEN : 0.3252,
-    lowerLegLen: Number.isFinite(bl.LOWER_LEG_LEN) ? bl.LOWER_LEG_LEN : 0.4303,
-    hipX,
-    hipY,
-    baseRootY: Number.isFinite(bl.baseRootY) ? bl.baseRootY : 0.9057,
-    midTorsoY: Number.isFinite(bl.midTorsoY) ? bl.midTorsoY : 0.0576,
-    upperTorsoY: Number.isFinite(bl.upperTorsoY) ? bl.upperTorsoY : 0.0576,
+    rLeg: len(bl.rLeg, 0.145),
+    upperLegLen: len(bl.UPPER_LEG_LEN, 0.3252),
+    lowerLegLen: len(bl.LOWER_LEG_LEN, 0.4303),
+    hipX: Math.abs(hip[0]),
+    hipY: hip[1],
+    baseRootY: num(bl.baseRootY, 0.9057),
+    midTorsoY: num(bl.midTorsoY, 0.0576),
+    upperTorsoY: num(bl.upperTorsoY, 0.0576),
   };
 }
+
+const ARM_KEYS = { L: ['leftUpperArm', 'leftLowerArm'], R: ['rightUpperArm', 'rightLowerArm'] };
+const LEG_KEYS = ['leftUpperLeg', 'leftLowerLeg', 'rightUpperLeg', 'rightLowerLeg'];
+const hasQuats = (Q, keys) => keys.every((k) => isQuatLike(Q[k]));
 
 export function roundedBoxSdf(p, cx, cy, cz, rx, ry, rz, rBevel) {
   const bx = Math.max(rx - rBevel, 1e-4);
@@ -249,6 +261,7 @@ const pWrSolved = pElSolved.clone().add(DOWN_VEC.clone().multiplyScalar(L2).appl
 return { qUpper, qLower, pElSolved, pWrSolved };
 }
 function resolveArmVsTorsoAndHead(Q, side, d) {
+if (!hasQuats(Q, ARM_KEYS[side])) return false;
 const arm = buildArmSamples(Q, side, d);
 const pElT = arm.pEl.clone();
 const pWrT = arm.pWr.clone();
@@ -300,6 +313,7 @@ Q[arm.laKey].copy(ik.qLower);
 return pushed;
 }
 function resolveArmVsArm(Q, d, state) {
+if (!hasQuats(Q, ARM_KEYS.L) || !hasQuats(Q, ARM_KEYS.R)) return false;
 const armL = buildArmSamples(Q, 'L', d);
 const armR = buildArmSamples(Q, 'R', d);
 const wrDist = armL.pWr.distanceTo(armR.pWr);
@@ -331,6 +345,7 @@ resolveArmVsTorsoAndHead(Q, frontArm.side, d);
 return true;
 }
 function resolveLowerLegSeparation(Q, d) {
+if (!hasQuats(Q, LEG_KEYS)) return;
 const qUL_L = safeUnitQuat(Q.leftUpperLeg);
 const qLL_L = safeUnitQuat(Q.leftLowerLeg);
 const qUL_R = safeUnitQuat(Q.rightUpperLeg);
@@ -358,23 +373,32 @@ const qPushR = new THREE.Quaternion().setFromUnitVectors(vR.clone().normalize(),
 Q.rightUpperLeg.copy(qPushR.multiply(qUL_R)).normalize();
 }
 }
-function resolveMultiActorArmContact(Q, d, state, otherActors) {
-if (!Array.isArray(otherActors) || otherActors.length === 0) return;
-const rA = state?.rootPos;
-if (!Array.isArray(rA) || rA.length < 3 || !rA.every(Number.isFinite)) return;
+function resolveMultiActorArmContact(Q, d, state, otherActors, diag) {
+if (otherActors.length === 0) return;
+const rA = state.rootPos;
+if (!isFiniteVec(rA, 3)) {
+diag.skipped.push('multiActor: rootPos của nhân vật hiện tại không hợp lệ');
+return;
+}
 const qChestA = safeUnitQuat(Q.lowerTorso).multiply(safeUnitQuat(Q.midTorso)).multiply(safeUnitQuat(Q.upperTorso)).normalize();
 const invChestA = qChestA.clone().invert();
 const torsoPosA = new THREE.Vector3(rA[0], d.baseRootY + rA[1] + d.midTorsoY + d.upperTorsoY, rA[2]);
-for (const other of otherActors) {
-const rB = other?.rootPos;
-const qB = other?.Q;
-if (!Array.isArray(rB) || rB.length < 3 || !rB.every(Number.isFinite) || !qB) continue;
+for (let i = 0; i < otherActors.length; i += 1) {
+const other = otherActors[i];
+const rB = other && typeof other === 'object' ? other.rootPos : null;
+const qB = other && typeof other === 'object' ? other.Q : null;
+if (!isFiniteVec(rB, 3)) { diag.skipped.push(`otherActors[${i}]: rootPos không hợp lệ`); continue; }
+if (!qB || typeof qB !== 'object' || !isHealthyQuat(qB.lowerTorso) || !isHealthyQuat(qB.upperTorso)) {
+diag.skipped.push(`otherActors[${i}]: thiếu quaternion thân hợp lệ`);
+continue;
+}
 if (Math.hypot(rA[0] - rB[0], rA[1] - rB[1], rA[2] - rB[2]) >= 1.20) continue;
-const dB = readCollisionDims(other.rigConfig || {});
+const dB = readCollisionDims(other.rigConfig);
 const qChestB = safeUnitQuat(qB.lowerTorso).multiply(safeUnitQuat(qB.midTorso)).multiply(safeUnitQuat(qB.upperTorso)).normalize();
 const invChestB = qChestB.clone().invert();
 const torsoPosB = new THREE.Vector3(rB[0], dB.baseRootY + rB[1] + dB.midTorsoY + dB.upperTorsoY, rB[2]);
 for (const side of ['L', 'R']) {
+if (!hasQuats(Q, ARM_KEYS[side])) continue;
 const arm = buildArmSamples(Q, side, d);
 const pWrWorld = arm.pWr.clone().applyQuaternion(qChestA).add(torsoPosA);
 const pWrInB = pWrWorld.clone().sub(torsoPosB).applyQuaternion(invChestB);
@@ -400,18 +424,44 @@ Q[arm.laKey].copy(ik.qLower);
 }
 }
 }
+/**
+ * Đẩy tay/chân ra khỏi thân, đầu, tay kia, chân kia và thân nhân vật khác.
+ * Không throw với Q / rigConfig / state / otherActors thiếu hoặc sai dạng. Mỗi lượt sửa được bọc bằng snapshot:
+ * khớp nào ra NaN/Infinity/độ dài ~0 được trả về giá trị trước lượt đó; khớp hỏng ngay từ đầu được đặt identity.
+ * Chẩn đoán của frame gần nhất nằm ở state.lastCollisionDiag (null nếu không có sự cố).
+ */
 export function applySelfCollisionSolidContact(Q, rigConfig = {}, state = {}, otherActors = []) {
-if (!Q) return Q;
+if (!Q || typeof Q !== 'object' || Array.isArray(Q)) return Q;
+const st = state && typeof state === 'object' ? state : {};
+const others = Array.isArray(otherActors) ? otherActors : [];
 const d = readCollisionDims(rigConfig);
-if (state && state.isHardCut === true) state.frontArmLayer = null;
-resolveArmVsTorsoAndHead(Q, 'L', d);
-resolveArmVsTorsoAndHead(Q, 'R', d);
-resolveArmVsArm(Q, d, state || {});
-resolveLowerLegSeparation(Q, d);
-resolveMultiActorArmContact(Q, d, state, otherActors);
-if (Q.leftHand) Q.leftHand.set(0, 0, 0, 1);
-if (Q.rightHand) Q.rightHand.set(0, 0, 0, 1);
-if (Q.leftFoot) Q.leftFoot.set(0, 0, 0, 1);
-if (Q.rightFoot) Q.rightFoot.set(0, 0, 0, 1);
+const keys = collisionJointKeys(Q, rigConfig);
+const diag = newCollisionDiag();
+// Khớp đã hỏng trước khi vào: đặt identity để các lượt sau không đọc NaN.
+repairQuats(Q, keys, snapshotQuats(Q, keys), diag, 'input');
+if (st.isHardCut === true) st.frontArmLayer = null;
+const passes = [
+['armTorsoHeadL', () => resolveArmVsTorsoAndHead(Q, 'L', d)],
+['armTorsoHeadR', () => resolveArmVsTorsoAndHead(Q, 'R', d)],
+['armVsArm', () => resolveArmVsArm(Q, d, st)],
+['legSeparation', () => resolveLowerLegSeparation(Q, d)],
+['multiActor', () => resolveMultiActorArmContact(Q, d, st, others, diag)],
+];
+for (const [name, run] of passes) {
+const before = snapshotQuats(Q, keys);
+try {
+run();
+} catch (err) {
+const message = String(err?.message || err);
+diag.errors.push({ pass: name, message });
+warnCollisionOnce(`lượt ${name} ném lỗi`, message);
+restoreSnapshot(Q, keys, before);
+continue;
+}
+if (repairQuats(Q, keys, before, diag, name)) warnCollisionOnce(`lượt ${name} tạo quaternion hỏng`, 'đã khôi phục khớp về trước lượt này');
+}
+lockDistalJoints(Q);
+st.lastCollisionDiag = diagHasIssues(diag) ? diag : null;
+if (st.lastCollisionDiag) st.collisionIssueFrames = (Number.isFinite(st.collisionIssueFrames) ? st.collisionIssueFrames : 0) + 1;
 return Q;
 }
