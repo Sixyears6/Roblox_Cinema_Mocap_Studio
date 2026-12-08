@@ -182,9 +182,10 @@
                   <div class="prop-row">
                     <label class="prop-label" for="selEngine">Lõi AI</label>
                     <select id="selEngine" style="flex:1;max-width:190px;">
-                      <option value="rtmw3d" selected>Local RTMW3D (DirectML / CPU)</option>
+                      <option value="auto_fusion" selected>Auto Fusion 3 Engine (Offline)</option>
+                      <option value="rtmw3d">Local RTMW3D (DirectML / CPU)</option>
                       <option value="cinema_smpl">Cinema SMPL (GVHMR / WHAM / Import)</option>
-                      <option value="mediapipe">MediaPipe Live</option>
+                      <option value="mediapipe">MediaPipe Local (Offline)</option>
                     </select>
                   </div>
                   <div class="prop-row" style="flex-wrap:wrap;gap:4px;">
@@ -241,12 +242,12 @@
                 <div class="sub-content">
                   <div class="grid-2">
                     <label class="toggle" title="Tùy chọn bản đồ chiều sâu phụ trợ ước lượng khoảng cách tương đối giữa các diễn viên (actor_z_sep); mặc định tắt dấu Z từng khớp"><input type="checkbox" id="chkDepth" /> Tách chiều sâu Z</label>
-                    <label class="toggle" title="Tự nhớ cách sửa lỗi sau mỗi lần quét (tắt mặc định để tránh tự học mù)"><input type="checkbox" id="chkRsi" /> Tự nhớ sửa</label>
-                    <label class="toggle" title="Tô màu 3D theo độ tin cậy khớp (Xanh/Vàng/Xám)"><input type="checkbox" id="chkConfOverlay" /> Hiện màu độ tin cậy khớp</label>
-                    <button type="button" id="btnToggleLimbSide" class="btn-mini">Đảo Trước/Sau tay</button>
-                    <button type="button" id="btnConfirmLearn" class="btn-mini">Xác nhận lưu bài học</button>
+                    <label class="toggle" title="Tô màu 3D theo độ tin cậy khớp (Xanh/Vàng/Xám) cập nhật liên tục khi tua/phát"><input type="checkbox" id="chkConfOverlay" /> Hiện màu độ tin cậy khớp</label>
+                    <button type="button" id="btnToggleLimbSide" class="btn-mini" title="Ghi đè hướng Trước/Sau của tay tại frame đang chọn cho tới hết shot">Đảo Trước/Sau tay</button>
+                    <button type="button" id="btnSwapActors" class="btn-mini" title="Hoán đổi ID nhân vật A1 ↔ A2 từ frame đang chọn tới hết shot">Đổi ID A1↔A2</button>
                     <label class="toggle" title="Ghim bàn chân bằng 2-Bone Leg IK"><input type="checkbox" id="chkFootLockIk" checked /> Foot-Lock IK</label>
                     <label class="toggle" title="Dùng bộ giải thử nghiệm Kalidokit"><input type="checkbox" id="chkKalidokit" /> Dùng Kalidokit Solver</label>
+                    <label class="toggle" title="Dùng bộ giải 2-Bone IK bản lề 1 trục chuẩn Roblox R15 (OpenRig MIT)"><input type="checkbox" id="chkOpenRigIk" /> OpenRig R15 IK</label>
                     <label class="toggle"><input type="checkbox" id="chkAutoCam" checked /> Bắt camera</label>
                     <label class="toggle"><input type="checkbox" id="chkAutoMood" checked /> Ánh sáng phim</label>
                     <label class="toggle"><input type="checkbox" id="chkSnappy" /> Nhịp chibi</label>
@@ -264,25 +265,6 @@
                   </div>
                 </div>
               </details>
-
-              <details class="sub-box">
-                <summary>Học chiều sâu hàng loạt</summary>
-                <div class="sub-content">
-                  <input type="file" id="batchLearnInput" accept="video/*" multiple hidden />
-                  <div class="grid-2">
-                    <button id="btnBatchLearn" type="button" class="primary">Chọn nhiều clip học</button>
-                    <button id="btnStopBatchLearn" type="button" disabled>Dừng học</button>
-                  </div>
-                  <div class="progress-bar" style="width:100%;">
-                    <div class="progress-fill" id="batchLearnBar"></div>
-                  </div>
-                  <div id="batchLearnStatus" class="mono" style="font-size:10.5px;color:var(--text-muted);line-height:1.4;">
-                    Card 4 GB dễ đơ nếu học dồn. Mỗi clip chỉ vài giây, nghỉ giữa clip. Bấm Dừng để cắt GPU.
-                  </div>
-                </div>
-              </details>
-
-              <div id="rsiStrip"></div>
             </div>
 
             
@@ -331,26 +313,22 @@
               </details>
 
               <details class="sub-box" open>
-                <summary>AI review &amp; bản sửa</summary>
+                <summary>Kiểm tra &amp; gói sửa thủ công (Offline)</summary>
                 <div class="sub-content">
                   <input type="text" id="ppPkgName" placeholder="Tên gói (vd: dance2)" style="width:100%;" aria-label="Tên gói hậu kỳ" />
-                  <input type="password" id="geminiApiKey" placeholder="Gemini API Key (hoặc đặt GEMINI_API_KEY)" style="width:100%;" aria-label="Gemini API Key" autocomplete="off" />
                   <div class="grid-2">
-                    <button id="btnAuditFrames" type="button" disabled title="Kiểm tra tay xuyên thân và giật tay/chân trên các khung đã quét. Kết quả hiện ngay bên dưới.">Quét lỗi</button>
-                    <button id="btnExportPostPkg" type="button" class="ochre" disabled title="Lưu ảnh và keyframe vào workspace_data/03_postprocess để AI viết bản sửa.">Gửi gói AI</button>
+                    <button id="btnAuditFrames" type="button" disabled title="Đánh dấu các khung giật góc nhanh để người dùng tự xem bằng mắt trên timeline.">Đánh dấu khung nghi vấn</button>
+                    <button id="btnExportPostPkg" type="button" class="ochre" disabled title="Lưu ảnh đối chiếu và keyframe vào workspace_data/03_postprocess.">Lưu gói đối chiếu</button>
                   </div>
-                  <button id="btnGeminiVisionLearn" type="button" class="primary" style="width:100%;" disabled title="Tự chụp chuỗi chuyển động 3D (chính diện + góc ngang) gửi Gemini Vision soi lỗi và tạo prompt chi tiết gửi Antigravity sửa gốc.">Gemini Vision Soi Lỗi → Tạo Prompt</button>
-                  <textarea id="geminiPromptOut" rows="5" readonly placeholder="Prompt báo lỗi từ Gemini Vision sẽ hiện ở đây để bạn copy dán cho Antigravity sửa gốc..."></textarea>
-                  <button id="btnCopyGeminiPrompt" type="button" style="width:100%;" disabled>Copy prompt gửi Antigravity</button>
                   <div class="pp-fix-row">
-                    <select id="ppFixSelect" aria-label="Bản sửa AI" title="Chọn file fixes.json. Chọn file chưa áp sửa — phải bấm Nạp sửa AI.">
+                    <select id="ppFixSelect" aria-label="Bản sửa JSON" title="Chọn file fixes.json thủ công trong workspace_data/03_postprocess.">
                       <option value="">(Chưa có bản sửa)</option>
                     </select>
                     <div id="ppFixCaption">Chưa chọn file. Bản sửa nằm trong workspace_data/03_postprocess/&lt;tên gói&gt;/fixes.json</div>
-                    <button id="btnApplyAiFixes" type="button" class="primary" disabled title="Áp file đang chọn vào mocap. Chưa bấm thì cảnh chưa đổi.">Nạp sửa AI</button>
+                    <button id="btnApplyAiFixes" type="button" class="primary" disabled title="Áp file fixes.json đang chọn vào mocap.">Nạp file fixes.json</button>
                   </div>
-                  <div id="ppAiStatus" role="status" aria-live="polite">Chưa thao tác. Bấm Quét lỗi, Gửi gói AI, hoặc chọn file rồi Nạp sửa AI — kết quả hiện ở đây, không chỉ ở thanh dưới.</div>
-                  <div id="ppFlagList">Bấm "Quét lỗi" để kiểm tra tay/chân.</div>
+                  <div id="ppAiStatus" role="status" aria-live="polite">Chưa thao tác. Bạn tự soi khung xương 2D, màu độ tin cậy khớp và chỉnh tay trực tiếp.</div>
+                  <div id="ppFlagList">Dùng timeline để nhảy tới các điểm cắt cảnh hoặc cờ giao cắt.</div>
                 </div>
               </details>
             </div>

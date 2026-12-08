@@ -5,6 +5,9 @@ import * as rigSolver from '../frontend/solvers/rig_solver.js';
 import { humanizeActorArms } from '../frontend/solvers/arm_humanize.js';
 import { QuaternionOneEuroFilter } from '../frontend/solvers/motion_filters.js';
 import { segmentFramesIntoShots } from '../frontend/solvers/shot_framing.js';
+import { assignSlotsFromBackendIds } from '../frontend/solvers/studio_bridge.js';
+import { isValidActorDetection, normalizeActorFrameContract } from '../frontend/solvers/frame_contract.js';
+import { solveOpenRig2BoneIK } from '../frontend/solvers/openrig_ik_solver.js';
 import { resetShotRootState, updateShotRootPos } from '../frontend/solvers/shot_root.js';
 import { resetLimbHypotheses, chooseFrontBackCandidate } from '../frontend/solvers/limb_hypothesis.js';
 import { isLandmarkInFrame, solveBlockyArmBasis } from '../frontend/solvers/blocky_arm_solver.js';
@@ -1568,4 +1571,123 @@ test('BlockyArm: isLandmarkInFrame blocks off-screen elbow (x=1.25) even with vi
 
   solveSingleActorPose(actor, lmOut.wlm, lmOut.lm2d, { alpha: 0.5, snapInstant: false, isCut: false, zScale: 1.0 });
   assert.equal(actor.groupConfidence.leftArm.state, 'held');
+});
+
+test('Phase 1 Contract: stable actor_id across reorder, occlusion return, phantom rejection, cut reset & crossing ambiguity', () => {
+  const mkTracks = () => [0, 1, 2, 3].map((s) => ({ slot: s, x: 0.5, y: 0.5, h: 0.5, used: false, misses: 0, backendActorId: null }));
+  const tracks = mkTracks();
+
+  // 1. Initial frame with A1 (id=0, left) and A2 (id=1, right)
+  const d0 = { actor_id: 0, bbox: [100, 100, 220, 400] };
+  const d1 = { actor_id: 1, bbox: [320, 140, 420, 400] };
+  const s0 = assignSlotsFromBackendIds([d0, d1], tracks, 2, true);
+  assert.equal(s0[0]?.actor_id, 0);
+  assert.equal(s0[1]?.actor_id, 1);
+  assert.equal(s0[0]?.idAmbiguous, false);
+
+  // 2. Detector reverses order -> slots MUST stay pinned to actor_id
+  const s1 = assignSlotsFromBackendIds([
+    { actor_id: 1, bbox: [322, 140, 422, 400] },
+    { actor_id: 0, bbox: [102, 100, 222, 400] },
+  ], tracks, 2, false);
+  assert.equal(s1[0]?.actor_id, 0);
+  assert.equal(s1[1]?.actor_id, 1);
+
+  // 3. Actor 0 disappears for 5 frames, then returns -> still slot 0, no phantom
+  for (let i = 0; i < 5; i++) {
+    const sMiss = assignSlotsFromBackendIds([{ actor_id: 1, bbox: [322, 140, 422, 400] }], tracks, 2, false);
+    assert.equal(sMiss[0], null);
+    assert.equal(sMiss[1]?.actor_id, 1);
+  }
+  const sRet = assignSlotsFromBackendIds([
+    { actor_id: 0, bbox: [105, 100, 225, 400] },
+    { actor_id: 1, bbox: [322, 140, 422, 400] },
+  ], tracks, 2, false);
+  assert.equal(sRet[0]?.actor_id, 0);
+  assert.equal(sRet[1]?.actor_id, 1);
+
+  // 4. Phantom empty-landmark detection rejected
+  assert.equal(isValidActorDetection({ actor_id: 0, wlm: [] }), false);
+  const sPhant = assignSlotsFromBackendIds([{ actor_id: 0, wlm: [] }], tracks, 2, false);
+  assert.equal(sPhant[0], null);
+
+  // 5. Crossing overlap (IoU >= 0.35) -> flagged idAmbiguous = true instead of silent swap
+  const sCross = assignSlotsFromBackendIds([
+    { actor_id: 0, bbox: [200, 100, 320, 400] },
+    { actor_id: 1, bbox: [215, 110, 330, 400] },
+  ], tracks, 2, false);
+  assert.equal(sCross[0]?.idAmbiguous, true);
+  assert.equal(sCross[1]?.idAmbiguous, true);
+
+  // 6. Hard cut resets tracks & clears ambiguity
+  const sCut = assignSlotsFromBackendIds([
+    { actor_id: 5, bbox: [100, 100, 220, 400] },
+  ], tracks, 2, true);
+  assert.equal(sCut[0]?.actor_id, 5);
+  assert.equal(sCut[0]?.idAmbiguous, false);
+  assert.equal(tracks[1].backendActorId, null);
+
+  // 7. Normalized contract carries required fields
+  const c = normalizeActorFrameContract({ t: 1.5, cut: false, shotId: 2, shotType: 'MEDIUM' }, 0, { id: 5, poseSource: 'keypoints3d' }, sCut[0], {});
+  assert.equal(c.actor_id, 5);
+  assert.equal(c.shotId, 2);
+  assert.equal(c.shotType, 'MEDIUM');
+  assert.equal(c.idAmbiguous, false);
+});
+
+test('Phase 2: zoom, pan, and kneeling do not trigger false shot cuts; explicit hard cut splits shots', () => {
+  const mkLm = (cx, yTop, yBot) => {
+    const arr = Array.from({ length: 33 }, () => ({ x: 0.5, y: 0.5, z: 0, visibility: 0.0 }));
+    const h = yBot - yTop;
+    arr[0]  = { x: cx, y: yTop, z: 0, visibility: 0.95 };
+    arr[11] = { x: cx + 0.08, y: yTop + h * 0.22, z: 0, visibility: 0.95 };
+    arr[12] = { x: cx - 0.08, y: yTop + h * 0.22, z: 0, visibility: 0.95 };
+    arr[23] = { x: cx + 0.05, y: yTop + h * 0.52, z: 0, visibility: 0.95 };
+    arr[24] = { x: cx - 0.05, y: yTop + h * 0.52, z: 0, visibility: 0.95 };
+    arr[25] = { x: cx + 0.05, y: yTop + h * 0.76, z: 0, visibility: 0.95 };
+    arr[26] = { x: cx - 0.05, y: yTop + h * 0.76, z: 0, visibility: 0.95 };
+    arr[27] = { x: cx + 0.05, y: yBot, z: 0, visibility: 0.95 };
+    arr[28] = { x: cx - 0.05, y: yBot, z: 0, visibility: 0.95 };
+    return arr;
+  };
+  const frames = [
+    // Standing -> smooth pan -> kneel (same x, shorter height) -> stand back up (ALL shot 0)
+    { t: 0.0, cut: false, landmarks: [mkLm(0.45, 0.15, 0.85)] },
+    { t: 0.1, cut: false, landmarks: [mkLm(0.48, 0.15, 0.85)] },
+    { t: 0.2, cut: false, landmarks: [mkLm(0.49, 0.42, 0.85)] }, // kneel (~39% shorter, same cx)
+    { t: 0.3, cut: false, landmarks: [mkLm(0.49, 0.46, 0.85)] }, // deeper kneel
+    { t: 0.4, cut: false, landmarks: [mkLm(0.48, 0.18, 0.85)] }, // stand up
+    // Hard cut to new shot (shot 1)
+    { t: 0.5, cut: true,  landmarks: [mkLm(0.65, 0.10, 0.90)] },
+    { t: 0.6, cut: false, landmarks: [mkLm(0.65, 0.10, 0.90)] },
+  ];
+  const shots = segmentFramesIntoShots(frames);
+  assert.equal(shots.length, 2, `Expected 2 shots, got ${shots.length}`);
+  for (let i = 0; i < 5; i++) assert.equal(frames[i].shotId, 0, `Frame ${i} should remain in shot 0`);
+  assert.equal(frames[5].shotId, 1);
+  assert.equal(frames[6].shotId, 1);
+});
+
+test('Phase 3 & 5: Kneeling floor grounding prevents sinking below y=0 and OpenRig 2-Bone IK hits crossed-chest target', () => {
+  const actor = makeFreshActor();
+  const lmKneel = buildSyntheticLandmarks({
+    25: new THREE.Vector3(0.14, -0.26, 0.32),
+    26: new THREE.Vector3(-0.14, -0.26, 0.32),
+    27: new THREE.Vector3(0.12, -0.44, -0.04),
+    28: new THREE.Vector3(-0.12, -0.44, -0.04),
+  });
+  solveSingleActorPose(actor, lmKneel.wlm, lmKneel.lm2d, { alpha: 1.0, snapInstant: true, isCut: true, zScale: 1.0 });
+  const BL = RIG_CONFIG.boneLengths;
+  const rootY = BL.baseRootY + actor.pose.rootPos[1];
+  const hipL = new THREE.Vector3(BL.hipOffset[0], rootY + BL.hipOffset[1], 0);
+  const qLLU = actor.quats.lowerTorso.clone().multiply(actor.quats.leftUpperLeg);
+  const kneeL = hipL.clone().add(new THREE.Vector3(0, -BL.UPPER_LEG_LEN, 0).applyQuaternion(qLLU));
+  const footL = kneeL.clone().add(new THREE.Vector3(0, -BL.LOWER_LEG_LEN, 0).applyQuaternion(qLLU.clone().multiply(actor.quats.leftLowerLeg)));
+  assert.ok(Math.min(kneeL.y, footL.y) >= 0.039, `Expected kneeling floor clearance >= 0.04m, got ${Math.min(kneeL.y, footL.y).toFixed(4)}`);
+
+  // OpenRig 2-Bone IK reaches crossed-chest wrist target accurately with pure 1-DOF elbow hinge
+  const targetCross = new THREE.Vector3(-0.35, -0.15, 0.32);
+  const ikRes = solveOpenRig2BoneIK('leftUpperArm', 'leftLowerArm', targetCross, BL.UPPER_ARM_LEN, BL.LOWER_ARM_LEN);
+  assert.ok(ikRes.error < 0.05, `Expected OpenRig IK error < 0.05m, got ${ikRes.error.toFixed(4)}`);
+  assert.ok(ikRes.anglesDeg[3] <= 0 && ikRes.anglesDeg[3] >= -150, `Expected Three.js 1-DOF elbow hinge in [-150,0], got ${ikRes.anglesDeg[3]}`);
 });

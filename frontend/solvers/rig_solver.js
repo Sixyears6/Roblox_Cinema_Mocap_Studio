@@ -2,7 +2,7 @@ import * as THREE from '../../vendor/three/build/three.module.js';
 import rigConfig from '../../rig_config.json' with { type: 'json' };
 import { QuaternionOneEuroFilter, smoothstep } from './motion_filters.js';
 import { LIMB_CONF_THRESHOLD, resetPoseHoldState, shouldSolveGroupForShot, updateGroupHold } from './pose_hold.js';
-import { resetShotRootState, updateShotRootPos } from './shot_root.js';
+import { resetShotRootState, updateShotRootPos, computeFloorClampY } from './shot_root.js';
 import { resetLimbHypotheses, chooseFrontBackCandidate } from './limb_hypothesis.js';
 import { isLandmarkInFrame, solveBlockyArmBasis } from './blocky_arm_solver.js';
 
@@ -1363,13 +1363,14 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
       : clamp((0.52 - hRatio) * 3.8, -2.8, 0.9);
   const avgKnee = 0.5 * (lKneeBend + rKneeBend);
   const squatDrop = ((vis(23) >= 0.36 && vis(25) >= 0.36) || (vis(24) >= 0.36 && vis(26) >= 0.36)) ? -clamp((1 - Math.cos(avgKnee * 0.68)) * 0.72, 0.0, 0.58) : 0.0;
-  const [xWorld, yWorld, zDepth] = updateShotRootPos(actorState, {
+  let [xWorld, yWorld, zDepth] = updateShotRootPos(actorState, {
     anchorX: isExtremeCloseUp ? (lm2d?.[0]?.x ?? 0.5) : anchorX,
     anchorY, zRaw, hasHips, hasShoulders, isExtremeCloseUp, squatDrop,
     shWidth2d: hasShoulders ? Math.abs((lm2d?.[11]?.x ?? 0.5) - (lm2d?.[12]?.x ?? 0.5)) : 0,
     torsoH2d: (hasShoulders && hasHips) ? Math.abs(anchorY - (((lm2d?.[11]?.y ?? 0.35) + (lm2d?.[12]?.y ?? 0.35)) * 0.5)) : 0,
     zConf: hasFeet ? Math.max(vis(27), vis(28)) : (hasHips ? Math.min(vis(23), vis(24)) : 0),
   });
+  yWorld = computeFloorClampY(Q, rigConfig, actorState.baseRootY, yWorld, false);
 
   const d = footLock && Array.isArray(footLock.rootDelta) ? footLock.rootDelta : [0, 0, 0];
   lerpVec3(actorState.pose.rootPos, [

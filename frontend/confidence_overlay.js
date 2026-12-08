@@ -65,3 +65,63 @@ export function updateRigConfidenceColors(actorRig, groupConfidence, enabled) {
     }
   }
 }
+
+export function syncActorsConfidenceOverlay(actors, enabled) {
+  for (const a of (actors || [])) {
+    updateRigConfidenceColors(a?.rig, a?.groupConfidence, Boolean(enabled));
+  }
+}
+
+export function toggleLimbOverrideInShot(capturedFrames, curIdx, selectedJointName = '') {
+  const cur = capturedFrames?.[curIdx];
+  if (!cur) return null;
+  const limbKey = String(selectedJointName || '').toLowerCase().includes('right') ? 'rightArm' : 'leftArm';
+  const sid = cur.shotId ?? 0;
+  const nextSide = (cur.limbOverrides?.[limbKey] === 'back') ? 'front' : 'back';
+  const indices = [];
+  for (let i = curIdx; i < capturedFrames.length; i++) {
+    if (i > curIdx && (capturedFrames[i].cut || (capturedFrames[i].shotId ?? 0) !== sid)) break;
+    capturedFrames[i].limbOverrides = { ...(capturedFrames[i].limbOverrides || {}), [limbKey]: nextSide };
+    indices.push(i);
+  }
+  return { limbKey, nextSide, shotId: sid, indices };
+}
+
+/**
+ * Manual human tool: swap two actor IDs (`slotA` <-> `slotB`) starting from `curIdx`
+ * through the end of the current shot (`shotId` / until next `cut`), updating both
+ * `capturedFrames` and `rtmPlaybackSeq` (plus 2D `solvedMeta` overlay slots).
+ */
+export function swapActorIdsInShot(capturedFrames, rtmPlaybackSeq = [], curIdx = 0, slotA = 0, slotB = 1) {
+  const cur = capturedFrames?.[curIdx];
+  if (!cur || slotA === slotB) return null;
+  const sid = cur.shotId ?? 0;
+  let swappedFrames = 0;
+
+  const swapInFrame = (fr) => {
+    if (!fr || !Array.isArray(fr.actors)) return false;
+    const aA = fr.actors.find((a) => a.id === slotA);
+    const aB = fr.actors.find((a) => a.id === slotB);
+    if (!aA && !aB) return false;
+    if (aA) aA.id = slotB;
+    if (aB) aB.id = slotA;
+    fr.actors.sort((x, y) => x.id - y.id);
+    if (fr.actors[0]?.pose) fr.pose = JSON.parse(JSON.stringify(fr.actors[0].pose));
+    if (Array.isArray(fr.solvedMeta)) {
+      for (const m of fr.solvedMeta) {
+        if (m.slot === slotA) m.slot = slotB;
+        else if (m.slot === slotB) m.slot = slotA;
+      }
+    }
+    return true;
+  };
+
+  for (let i = curIdx; i < capturedFrames.length; i++) {
+    if (i > curIdx && (capturedFrames[i].cut || (capturedFrames[i].shotId ?? 0) !== sid)) break;
+    if (swapInFrame(capturedFrames[i])) swappedFrames++;
+    if (rtmPlaybackSeq?.[i] && rtmPlaybackSeq[i].actors !== capturedFrames[i].actors) {
+      swapInFrame(rtmPlaybackSeq[i]);
+    }
+  }
+  return { slotA, slotB, shotId: sid, swappedFrames };
+}

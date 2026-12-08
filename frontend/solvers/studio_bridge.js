@@ -5,6 +5,7 @@ import {
   ensureQuatHemisphere,
 } from './motion_filters.js';
 import { classifyFrameFraming } from './shot_framing.js';
+import { isValidActorDetection, detectCrossingAmbiguity, normalizeActorFrameContract } from './frame_contract.js';
 import {
   RIG_CONFIG,
   COMPACT_KEY_MAP,
@@ -19,6 +20,8 @@ import {
 } from './rig_solver.js';
 
 let _kalidoSolver = null;
+let _openRigSolver = null;
+import('./openrig_ik_solver.js').then((m) => { _openRigSolver = m.solveSingleActorOpenRigIK || null; }).catch(() => {});
 import('./kalidokit_r15.js')
   .then((m) => { _kalidoSolver = m.solveSingleActorKalidokit || null; })
   .catch((err) => { console.warn('[Kalidokit] bỏ qua:', err); });
@@ -256,6 +259,7 @@ export function assignSlotsFromBackendIds(dets, actorTracks, maxAllowed, isCut =
 
 
   for (const d of dets) {
+    if (!isValidActorDetection(d)) continue;
     const aid = Number.isInteger(d?.actor_id) ? d.actor_id : null;
     if (aid === null) {
       pending.push(d);
@@ -325,7 +329,7 @@ export function assignSlotsFromBackendIds(dets, actorTracks, maxAllowed, isCut =
       }
     }
   }
-  return slotOf;
+  return detectCrossingAmbiguity(slotOf, actorTracks, isCut);
 }
 
 function extractFootContactLock(footContact, footLockIk) {
@@ -521,8 +525,11 @@ export function solveFrameActorsV2(actors, rawFrame, opts = {}) {
         footLock: effFootLock,
         rigSignals: det.rigSignals || null,
         shotType: rawFrame.shotType || classifyFrameFraming(det.lm2d),
+        limbOverrides: rawFrame.limbOverrides || opts.limbOverrides || null,
       };
+      const useOpenRig = Boolean(opts.useOpenRigIk || globalThis.USE_OPENRIG_IK || (typeof document !== 'undefined' && document.getElementById('chkOpenRigIk')?.checked));
       const m = (_kalidoSolver && useKalido && _kalidoSolver(actor, det.wlm, det.lm2d, poseOpts))
+        || (_openRigSolver && useOpenRig && _openRigSolver(actor, det.wlm, det.lm2d, poseOpts))
         || solveSingleActorPose(actor, det.wlm, det.lm2d, poseOpts);
 
       if (useOneEuro) {
@@ -555,7 +562,8 @@ export function solveFrameActorsV2(actors, rawFrame, opts = {}) {
 
       m.footLock = effFootLock;
       m.source = 'keypoints3d';
-      solvedMeta.push({ slot: s, ...m });
+      const contract = normalizeActorFrameContract(rawFrame, s, actor, det, poseOpts);
+      solvedMeta.push({ slot: s, ...m, contract, idAmbiguous: contract.idAmbiguous });
     } else if (actorTracks?.[s]?.used && actorTracks[s].misses > 0 && actorTracks[s].misses <= 5 && actors[s]?.active) {
       if (actors[s].rig?.root) actors[s].rig.root.visible = true;
     } else if (actors[s]) {

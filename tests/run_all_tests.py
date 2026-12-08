@@ -75,6 +75,16 @@ def main() -> int:
             [py, "-m", "unittest", "-v", str(TESTS_DIR / "test_challenger_regressions.py")],
             "Regressions AC3-AC6",
         ),
+        (
+            "Vision Preprocessing & Re-ID Tracking Hotfixes A1-A6 (unittest)",
+            [py, "-m", "unittest", "-v", str(TESTS_DIR / "test_vision_preprocessing_fixes.py")],
+            "A1-A6",
+        ),
+        (
+            "Master Sprint: Offline Guardrails, 3-Engine Auto Fusion & OpenRig QA (unittest)",
+            [py, "-m", "unittest", "-v", str(TESTS_DIR / "test_phase7_8_qa.py")],
+            "Master Sprint",
+        ),
     ]
 
     results = [_run_suite(name, cmd, ac) for name, cmd, ac in suites]

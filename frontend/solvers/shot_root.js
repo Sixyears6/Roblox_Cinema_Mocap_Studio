@@ -57,3 +57,46 @@ export function updateShotRootPos(actorState, obs = {}, opts = {}) {
 
   return [st.smoothX, st.smoothY, st.smoothZ];
 }
+
+function rotDownY(q, len) {
+  if (!q) return -len;
+  const x = q.x || 0, z = q.z || 0;
+  return -len * (1 - 2 * (x * x + z * z));
+}
+
+function mulQ(a, b) {
+  if (!a) return b || { x: 0, y: 0, z: 0, w: 1 };
+  if (!b) return a;
+  return {
+    x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+    y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+    z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+    w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+  };
+}
+
+export function computeFloorClampY(quats, rigConfig, baseRootY, currentOffsetY, snapToFloor = false) {
+  if (!quats || !rigConfig?.boneLengths) return safeNum(currentOffsetY, 0);
+  const bl = rigConfig.boneLengths;
+  const rootY = safeNum(baseRootY, bl.baseRootY || 1.0) + safeNum(currentOffsetY, 0);
+  const hipY = rootY + (bl.hipOffset ? bl.hipOffset[1] : -0.12);
+  const ulLen = bl.UPPER_LEG_LEN || 0.42;
+  const llLen = bl.LOWER_LEG_LEN || 0.32;
+  const qLower = quats.lowerTorso;
+
+  const qLL_U = mulQ(qLower, quats.leftUpperLeg);
+  const qLL_L = mulQ(qLL_U, quats.leftLowerLeg);
+  const kneeLY = hipY + rotDownY(qLL_U, ulLen);
+  const footLY = kneeLY + rotDownY(qLL_L, llLen);
+
+  const qRL_U = mulQ(qLower, quats.rightUpperLeg);
+  const qRL_L = mulQ(qRL_U, quats.rightLowerLeg);
+  const kneeRY = hipY + rotDownY(qRL_U, ulLen);
+  const footRY = kneeRY + rotDownY(qRL_L, llLen);
+
+  const minY = Math.min(kneeLY, footLY, kneeRY, footRY);
+  const floorClearance = 0.04;
+  if (minY < floorClearance) return safeNum(currentOffsetY, 0) + (floorClearance - minY);
+  if (snapToFloor && minY > floorClearance + 0.12) return safeNum(currentOffsetY, 0) - (minY - floorClearance) * 0.75;
+  return safeNum(currentOffsetY, 0);
+}

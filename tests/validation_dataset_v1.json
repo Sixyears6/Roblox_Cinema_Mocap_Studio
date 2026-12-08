@@ -1,0 +1,61 @@
+{
+  "schema_version": "1.0.0",
+  "project": "Roblox_Cinema_Mocap_Studio",
+  "base_commit": "778b82f",
+  "rig_target": "MrXen0_R15RIG_v1.2",
+  "hardware_profile": "RTX_3050_4GB_DirectML",
+  "locked_distal_joints": ["leftHand", "rightHand", "leftFoot", "rightFoot"],
+  "domains": ["real_human_A1", "anime_A2", "mixed_multi_actor"],
+  "clips": [
+    {
+      "clip_id": "diag_a2_mixed_5f",
+      "domain": "mixed_multi_actor",
+      "actors": [
+        {"actor_id": "A1", "type": "real_human", "yolox_score_range": [0.89, 0.947]},
+        {"actor_id": "A2", "type": "anime", "yolox_score_range": [0.835, 0.912], "rtmw3d_conf_range": [0.63, 0.82]}
+      ],
+      "labeled_frames": [
+        {
+          "frame_index": 0,
+          "pose_label": "overhead_front",
+          "shot_type": "FULL",
+          "expected_front_face_dot_z_min": 0.5,
+          "expected_floor_min_y": 0.0,
+          "notes": "Arm raised overhead; RED +Z FRONT must face camera (Z-rotation warm-start +/-168 deg)."
+        },
+        {
+          "frame_index": 121,
+          "pose_label": "symmetrical_elbows",
+          "shot_type": "FULL",
+          "expected_elbow_hinge_deg_range": [-150, 0],
+          "expected_floor_min_y": 0.0,
+          "notes": "Both elbows flexed symmetrically without reverse hinge."
+        },
+        {
+          "frame_index": 243,
+          "pose_label": "hand_to_eye",
+          "shot_type": "FULL",
+          "expected_elbow_hinge_deg_range": [-150, 0],
+          "expected_floor_min_y": 0.0,
+          "notes": "Hand raised near eye/head; clean shoulder + elbow flexion."
+        },
+        {
+          "frame_index": 364,
+          "pose_label": "crossed_x_arms",
+          "shot_type": "FULL",
+          "expected_elbow_hinge_deg_range": [-150, 0],
+          "expected_floor_min_y": 0.0,
+          "notes": "Arms crossed in X in front of chest; no torso penetration."
+        },
+        {
+          "frame_index": 486,
+          "pose_label": "deep_kneel_grounded",
+          "shot_type": "FULL",
+          "expected_knee_hinge_deg_range": [0, 150],
+          "expected_floor_min_y": 0.0,
+          "notes": "Deep kneeling; computeFloorClampY prevents sinking below y = 0 and no false shot cut."
+        }
+      ]
+    }
+  ]
+}

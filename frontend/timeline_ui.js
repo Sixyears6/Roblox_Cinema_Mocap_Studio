@@ -98,10 +98,15 @@ export function renderKfTimeline(state) {
       ctx.fillStyle = '#6d6b66';
     }
     const hasDecaying = fr?.groupConfidence && Object.values(fr.groupConfidence).some((g) => g?.state === 'decaying');
-    if (fr?.ambiguous || hasDecaying) {
+    const hasIdAmbig = Boolean(
+      fr?.idAmbiguous ||
+      fr?.ambiguous ||
+      (Array.isArray(fr?.solvedMeta) && fr.solvedMeta.some((m) => m?.idAmbiguous))
+    );
+    if (hasIdAmbig || hasDecaying) {
       ctx.beginPath();
-      ctx.arc(x, trackY - 12, 3, 0, Math.PI * 2);
-      ctx.fillStyle = fr?.ambiguous ? '#f97316' : '#ef4444';
+      ctx.arc(x, trackY - 12, 3.2, 0, Math.PI * 2);
+      ctx.fillStyle = hasIdAmbig ? '#f97316' : '#ef4444';
       ctx.fill();
       ctx.fillStyle = '#6d6b66';
     }

@@ -115,7 +115,9 @@ export function segmentFramesIntoShots(frames, opts = {}) {
       const hChange = prevBBox.hRatio > 1e-6
         ? Math.abs(bbox.hRatio - prevBBox.hRatio) / prevBBox.hRatio
         : 0;
-      if (centerJump > 0.28 || hChange > 0.45) {
+      const dx = Math.abs(bbox.cx - prevBBox.cx);
+      // Do not mark kneeling/crouching or smooth zoom/pan as a hard cut
+      if (centerJump > 0.34 || (hChange > 0.55 && dx > 0.12)) {
         isCut = true;
       }
     }

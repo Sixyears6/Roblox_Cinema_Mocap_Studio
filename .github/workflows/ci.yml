@@ -23,7 +23,7 @@ jobs:
           node-version: '20'
 
       - name: Install lightweight Python test deps
-        run: python -m pip install --upgrade pip numpy opencv-python-headless Pillow
+        run: python -m pip install --upgrade pip numpy opencv-python-headless Pillow onnxruntime
 
       - name: Run Code Hygiene Guardrails
         run: python -m unittest -v tests/test_code_hygiene.py

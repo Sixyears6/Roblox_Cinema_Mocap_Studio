@@ -20,17 +20,25 @@ _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
+import gc
 import cv2
 import numpy as np
 import onnxruntime as ort
 from PIL import Image, ImageSequence
 
-from backend.vision.actor_tracker import MultiActorTracker, detect_with_scores, filter_valid_detections
-from backend.vision.depth_curriculum import EXPERIMENTAL_DEPTH_FUSION_DEFAULT, absorb_depth_clip, depth_cfg_for_scan
+from backend.vision.actor_tracker import MultiActorTracker, detect_with_scores
+from backend.vision.bbox_filter import (
+    expand_crop_bboxes_with_padding,
+    filter_valid_bboxes,
+    filter_valid_detections,
+    is_valid_person_keypoints,
+    predict_fast_track_bboxes,
+)
+from backend.vision.shot_cut_detector import ShotCutDetector
+from backend.vision.depth_curriculum import EXPERIMENTAL_DEPTH_FUSION_DEFAULT, depth_cfg_for_scan
 from backend.vision.depth_fusion import DepthAnythingV2Engine
-from backend.vision.vision_qa import _call_gemini_interactions, _run_gemini_vision_learn
 from backend.motion.mocap_schema import SCHEMA_VERSION, attach_mocap_v2_to_frames, normalize_to_mocap_v2
-from backend.motion.rsi_engine import VIDEO_STYLES, build_rig_signals_sequence, classify_video_profile, learn_from_user_fix, load_rsi_memory, run_rsi_refinement, save_rsi_memory
+from backend.motion.rsi_engine import VIDEO_STYLES, build_rig_signals_sequence
 from backend.motion.smpl_engine import DEFAULT_SMPL_ENGINE, get_smpl_engine_status
 from backend.motion.smpl_loader import apply_rtmw3d_motion_options, parse_import_request
 
@@ -309,17 +317,28 @@ def get_rtmw3d_models():
             print(f"[GPU Check] RTM_POSE providers: {pose.session.get_providers()}")
         except Exception:
             pass
-        depth_onnx = BASE_DIR / "models" / "depth_anything_v2_small.onnx"
-        if depth_onnx.exists() and DEPTH_ENGINE is None:
-            try:
-                with GPU_INFER_LOCK:
-                    DEPTH_ENGINE = DepthAnythingV2Engine(depth_onnx, use_dml=use_dml, device_id=dev_id, input_size=252)
-                    DEPTH_ENGINE.lock = GPU_INFER_LOCK
-                print(f"Depth-Anything-V2-Small 3D READY on {RTM_DEVICE_LABEL}!")
-            except Exception as dexc:
-                print("Depth-Anything-V2 init warning:", dexc)
         RTM_STATUS = "ready"
         return RTM_DET, RTM_POSE
+
+def get_depth_engine():
+    global DEPTH_ENGINE
+    if DEPTH_ENGINE is not None:
+        return DEPTH_ENGINE
+    depth_onnx = BASE_DIR / "models" / "depth_anything_v2_small.onnx"
+    if not depth_onnx.exists():
+        return None
+    try:
+        avail = ort.get_available_providers()
+        use_dml = "DmlExecutionProvider" in avail
+        dev_id = pick_best_dml_device()[0] if use_dml else 0
+        with GPU_INFER_LOCK:
+            if DEPTH_ENGINE is None:
+                DEPTH_ENGINE = DepthAnythingV2Engine(depth_onnx, use_dml=use_dml, device_id=dev_id, input_size=252)
+                DEPTH_ENGINE.lock = GPU_INFER_LOCK
+        print(f"Depth-Anything-V2-Small 3D LAZY-LOADED on {RTM_DEVICE_LABEL}!")
+    except Exception as dexc:
+        print("Depth-Anything-V2 init warning:", dexc)
+    return DEPTH_ENGINE
 
 def _preload_bg():
     try:
@@ -392,28 +411,14 @@ COCO_TO_MP = {
     116: 22,
 }
 
-def filter_valid_bboxes(bboxes, w, h, max_actors=4):
-    """Drop tiny corner channel watermarks/avatars, nested ghost boxes (IoA > 0.70), and sort by prominent size."""
-    valid = filter_valid_detections(bboxes, w, h, max_actors=max_actors * 2)
-    kept = []
-    for b, _sc in valid:
-        bx1, by1, bx2, by2 = b
-        b_area = max(1e-6, (bx2 - bx1) * (by2 - by1))
-        nested = False
-        for kb in kept:
-            ix1, iy1 = max(bx1, kb[0]), max(by1, kb[1])
-            ix2, iy2 = min(bx2, kb[2]), min(by2, kb[3])
-            if ix2 > ix1 and iy2 > iy1:
-                inter = (ix2 - ix1) * (iy2 - iy1)
-                k_area = max(1e-6, (kb[2] - kb[0]) * (kb[3] - kb[1]))
-                if inter / min(b_area, k_area) > 0.70:
-                    nested = True
-                    break
-        if not nested:
-            kept.append(b)
-            if len(kept) >= max_actors:
-                break
-    return kept
+def _probe_local_mediapipe() -> dict:
+    mp_dir = BASE_DIR / "vendor" / "mediapipe"
+    mod = next((n for n in ("vision_bundle.mjs", "tasks-vision.mjs") if (mp_dir / n).is_file()), None)
+    mdl = next((n for n in ("pose_landmarker_heavy.task", "pose_landmarker_full.task", "pose_landmarker_lite.task") if (mp_dir / n).is_file()), None)
+    has_wasm = (mp_dir / "wasm").is_dir() and any((mp_dir / "wasm").glob("*.wasm"))
+    if mod and mdl and has_wasm:
+        return {"available": True, "module_url": f"/vendor/mediapipe/{mod}", "wasm_url": "/vendor/mediapipe/wasm", "model_url": f"/vendor/mediapipe/{mdl}"}
+    return {"available": False, "reason": "local_assets_missing"}
 
 def run_rtmw3d_on_bgr(
     det_model,
@@ -450,12 +455,7 @@ def run_rtmw3d_on_bgr(
 
             if tracker is not None:
                 tracked = tracker.update(
-                    raw_boxes,
-                    ww,
-                    wh,
-                    scores=raw_scores,
-                    is_cut=is_cut,
-                    already_filtered=already_filtered,
+                    raw_boxes, ww, wh, scores=raw_scores, is_cut=is_cut, already_filtered=already_filtered, bgr_img=work
                 )
                 good_boxes = [tb.bbox for tb in tracked]
                 tracked_ids = [tb.actor_id for tb in tracked]
@@ -469,11 +469,11 @@ def run_rtmw3d_on_bgr(
             if not good_boxes:
                 return [], [], []
 
-            kp3d, scores, _simcc, kp2d = pose_model(work, bboxes=good_boxes)
+            crop_boxes = good_boxes if already_filtered else expand_crop_bboxes_with_padding(good_boxes, ww, wh)
+            kp3d, scores, _simcc, kp2d = pose_model(work, bboxes=crop_boxes)
         except Exception as exc:
             msg = str(exc).lower()
             if any(k in msg for k in ("dml", "directml", "device removed", "0x887a", "oom", "alloc")):
-                import gc
                 global RTM_DET, RTM_POSE, RTM_STATUS
                 print(f"[GPU/DirectML WARN] Inference error, resetting RTMW3D cache: {exc}")
                 RTM_DET = None
@@ -485,18 +485,13 @@ def run_rtmw3d_on_bgr(
     if kp3d is None or len(kp3d) == 0:
         return [], [], []
 
-
     persons = []
     for p_idx in range(len(kp3d)):
-        body = scores[p_idx][:17]
-        top6 = float(np.mean(np.sort(body)[-6:]))
-        vis_n = int(np.sum(body >= 0.34))
-
-        upper_vis = int(np.sum(body[:11] >= 0.34))
-        if top6 < 0.40 or vis_n < 4 or upper_vis < 3:
+        ok_kp, top_sc = is_valid_person_keypoints(scores[p_idx])
+        if not ok_kp:
             continue
         aid = tracked_ids[p_idx] if p_idx < len(tracked_ids) else p_idx
-        persons.append((top6, p_idx, aid))
+        persons.append((top_sc, p_idx, aid))
     if tracker is not None:
 
         persons.sort(key=lambda x: x[2])
@@ -530,6 +525,11 @@ def run_rtmw3d_on_bgr(
             ref_px = max(sh_w_px * 1.48, 24.0)
             origin_x = 0.5 * float(k2_arr[5][0] + k2_arr[6][0])
             origin_y = 0.5 * float(k2_arr[5][1] + k2_arr[6][1]) + ref_px
+        elif sc_arr[11] >= 0.30 and sc_arr[12] >= 0.30:
+            hp_w_px = float(np.hypot(k2_arr[11][0] - k2_arr[12][0], k2_arr[11][1] - k2_arr[12][1]))
+            thigh_px = float(np.hypot(k2_arr[11][0] - k2_arr[13][0], k2_arr[11][1] - k2_arr[13][1])) if sc_arr[13] >= 0.30 else 0.0
+            ref_px = max(thigh_px * 1.24, hp_w_px * 2.15, 24.0)
+            origin_x, origin_y = 0.5 * float(k2_arr[11][0] + k2_arr[12][0]), 0.5 * float(k2_arr[11][1] + k2_arr[12][1])
         else:
             ref_px = max(float(wh) * 0.25, 32.0)
             origin_x, origin_y = float(ww) * 0.5, float(wh) * 0.5
@@ -761,12 +761,12 @@ def analyze_media_bytes(
                             if not ret:
                                 break
                             fh, fw = frame.shape[:2]
-                            if fw > 960:
-                                sc_w = 960.0 / float(fw)
+                            if max(fh, fw) > 1280:
+                                sc_m = 1280.0 / float(max(fh, fw))
                                 frame = cv2.resize(
                                     frame,
-                                    (960, max(1, int(fh * sc_w))),
-                                    interpolation=cv2.INTER_LINEAR,
+                                    (max(1, int(fw * sc_m)), max(1, int(fh * sc_m))),
+                                    interpolation=cv2.INTER_AREA,
                                 )
                             while not decode_cancel.is_set():
                                 try:
@@ -806,12 +806,12 @@ def analyze_media_bytes(
         progress_cb(0, total_n, 0, 0.0, "gpu")
 
     results = []
-    prev_tiny = None
-    prev_hist = None
     prev_boxes = None
+    prev_actor_ids: list[int] = []
     detected_count = 0
     detected_indices = []
     actor_tracker = MultiActorTracker(max_actors=max_actors)
+    cut_detector = ShotCutDetector()
     t_begin = time.time()
     pose_elapsed = 0.05
 
@@ -837,81 +837,48 @@ def analyze_media_bytes(
                 if decode_cancel is not None:
                     decode_cancel.set()
                 raise RuntimeError("cancelled")
-            small_bgr = cv2.resize(bgr, (64, 36), interpolation=cv2.INTER_AREA)
-            tiny = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY)
-            hsv = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2HSV)
-            cur_hist = cv2.calcHist([hsv], [0, 1], None, [12, 8], [0, 180, 0, 256])
-            cv2.normalize(cur_hist, cur_hist)
-            cut_diff = float(np.mean(np.abs(tiny.astype(np.float32) - prev_tiny.astype(np.float32)))) if prev_tiny is not None else 99.0
-            hist_dist = (1.0 - float(cv2.compareHist(prev_hist, cur_hist, cv2.HISTCMP_CORREL))) if prev_hist is not None else 1.0
-            is_cut = (i == 0) or (cut_diff > 20.0) or (hist_dist > 0.28)
-            if is_cut and i > 0 and actor_tracker is not None:
-                actor_tracker.reset()
-            prev_tiny = tiny
-            prev_hist = cur_hist
-
-
+            cut_m = cut_detector.update(bgr)
+            is_cut = (i == 0) or cut_m.is_cut
 
             use_cached = (
                 fast_track
-                and (not is_cut)
                 and (i % 2 == 1)
+                and cut_m.fast_track_stable
                 and (prev_boxes is not None and len(prev_boxes) == 1)
-                and (cut_diff < 11.0)
-                and (hist_dist < 0.14)
             )
             frame_actor_ids: list[int] = []
             if use_cached:
-
-
+                bh_t, bw_t = bgr.shape[:2]
+                sc_t = (1280.0 / float(max(bh_t, bw_t))) if max(bh_t, bw_t) > 1280 else 1.0
+                ww_t, wh_t = max(1, int(bw_t * sc_t)), max(1, int(bh_t * sc_t))
+                pred_boxes = predict_fast_track_bboxes(
+                    prev_boxes, actor_tracker.get_track_velocities(), prev_actor_ids, ww_t, wh_t
+                )
                 w_list, l_list, next_boxes = run_rtmw3d_on_bgr(
-                    det_model,
-                    pose_model,
-                    bgr,
-                    max_actors=max_actors,
-                    cached_bboxes=prev_boxes,
-                    tracker=None,
-                    is_cut=False,
-                    out_actor_ids=frame_actor_ids,
+                    det_model, pose_model, bgr, max_actors=max_actors,
+                    cached_bboxes=pred_boxes, tracker=None, is_cut=False, out_actor_ids=frame_actor_ids,
                 )
                 if len(w_list) > 0:
-                    bh_t, bw_t = bgr.shape[:2]
-                    ww_t = 960 if bw_t > 960 else bw_t
-                    wh_t = max(1, int(bh_t * (960.0 / float(bw_t)))) if bw_t > 960 else bh_t
+                    work_t = cv2.resize(bgr, (ww_t, wh_t), interpolation=cv2.INTER_AREA) if sc_t < 1.0 else bgr
                     tracked_cached = actor_tracker.update(
-                        next_boxes,
-                        ww_t,
-                        wh_t,
-                        is_cut=False,
-                        already_filtered=True,
+                        next_boxes, ww_t, wh_t, is_cut=False, already_filtered=True, bgr_img=work_t
                     )
                     if len(tracked_cached) == len(w_list):
                         frame_actor_ids = [tb.actor_id for tb in tracked_cached]
                 else:
                     frame_actor_ids = []
                     w_list, l_list, next_boxes = run_rtmw3d_on_bgr(
-                        det_model,
-                        pose_model,
-                        bgr,
-                        max_actors=max_actors,
-                        cached_bboxes=None,
-                        tracker=actor_tracker,
-                        is_cut=False,
-                        out_actor_ids=frame_actor_ids,
+                        det_model, pose_model, bgr, max_actors=max_actors,
+                        cached_bboxes=None, tracker=actor_tracker, is_cut=False, out_actor_ids=frame_actor_ids,
                     )
             else:
                 w_list, l_list, next_boxes = run_rtmw3d_on_bgr(
-                    det_model,
-                    pose_model,
-                    bgr,
-                    max_actors=max_actors,
-                    cached_bboxes=None,
-                    tracker=actor_tracker,
-                    is_cut=is_cut,
-                    out_actor_ids=frame_actor_ids,
+                    det_model, pose_model, bgr, max_actors=max_actors,
+                    cached_bboxes=None, tracker=actor_tracker, is_cut=is_cut, out_actor_ids=frame_actor_ids,
                 )
 
             prev_boxes = next_boxes if next_boxes else None
+            prev_actor_ids = list(frame_actor_ids)
             if len(w_list) > 0:
                 detected_count += 1
                 detected_indices.append(i)
@@ -943,74 +910,38 @@ def analyze_media_bytes(
     if decode_err.get("err"):
         raise decode_err["err"]
     total_n = len(frames_bgr)
-
-
+    gc.collect()
 
     depth_cfg = None
     run_depth_pass = bool(use_depth or experimental_depth_fusion)
-    if run_depth_pass and DEPTH_ENGINE is not None and DEPTH_ENGINE.ready and detected_count > 0:
+    depth_eng = (DEPTH_ENGINE if DEPTH_ENGINE is not None else get_depth_engine()) if (run_depth_pass and detected_count > 0) else None
+    if run_depth_pass and depth_eng is not None and depth_eng.ready and detected_count > 0:
         depth_cfg = depth_cfg_for_scan(
-            load_rsi_memory(RSI_MEMORY_FILE),
+            {},
             experimental_depth_fusion=bool(experimental_depth_fusion),
         )
         if progress_cb:
             progress_cb(0, total_n, detected_count, 0.0, "depth")
-        results = DEPTH_ENGINE.fuse_sequence_depth(
+        results = depth_eng.fuse_sequence_depth(
             results,
             frames_bgr,
             max_actors=max_actors,
             learned_depth_cfg=depth_cfg,
             experimental_depth_fusion=bool(experimental_depth_fusion),
         )
-
+        gc.collect()
 
     rsi_summary = None
-    if use_rsi and len(results) >= 2 and detected_count > 0:
-        if progress_cb:
-            progress_cb(0, total_n, detected_count, 0.0, "rsi")
-
-        def _rescan_blur_fn(enh_bgr, forced_boxes):
-            w_r, l_r, _ = run_rtmw3d_on_bgr(det_model, pose_model, enh_bgr, max_actors=max_actors, cached_bboxes=forced_boxes)
-            return w_r, l_r
-
-        results, rsi_summary = run_rsi_refinement(
-            results,
-            frames_bgr,
-            src_w,
-            src_h,
-            mem_path=RSI_MEMORY_FILE,
-            diag_dir=AI_MEM_DIR,
-            rescan_frame_fn=_rescan_blur_fn,
-            max_actors=max_actors,
-            style_override=video_style,
-        )
-        detected_indices = [idx_r for idx_r, r in enumerate(results) if len(r.get("worldLandmarks") or []) > 0]
-        detected_count = len(detected_indices)
-
+    depth_learn = None
     if detected_count > 0:
         results = apply_rtmw3d_motion_options(
             results,
             one_euro_min_cutoff=one_euro_min_cutoff,
             one_euro_beta=one_euro_beta,
             foot_lock_ik=foot_lock_ik,
-            rsi_ran=bool(rsi_summary is not None),
+            rsi_ran=False,
         )
-        if rsi_summary is None:
-            results = build_rig_signals_sequence(results)
-
-    depth_learn = None
-    if experimental_depth_fusion and depth_cfg is not None and DEPTH_ENGINE is not None:
-        mem = load_rsi_memory(RSI_MEMORY_FILE)
-        tags = (rsi_summary or {}).get("profile_tags") or {}
-        if not tags:
-            try:
-                _, tags = classify_video_profile(results, frames_bgr, style_override=video_style)
-            except Exception:
-                tags = {}
-        depth_learn = absorb_depth_clip(mem, DEPTH_ENGINE.last_depth_stats, tags)
-        save_rsi_memory(RSI_MEMORY_FILE, mem)
-        if rsi_summary is not None:
-            rsi_summary["depth_learn"] = depth_learn
+        results = build_rig_signals_sequence(results)
 
 
     eff_fps = float(target_fps) if (target_fps and target_fps > 0) else 24.0
@@ -1028,13 +959,15 @@ def analyze_media_bytes(
             if not results[di]["preview"]:
                 results[di]["preview"] = encode_preview_jpeg(frames_bgr[di])
 
+    frames_bgr.clear()
+    gc.collect()
     elapsed_total = max(0.05, time.time() - t_begin)
     pose_fps = round(total_n / max(0.05, pose_elapsed), 1)
-    depth_active = bool(run_depth_pass and DEPTH_ENGINE and DEPTH_ENGINE.ready)
+    depth_active = bool(run_depth_pass and depth_eng and depth_eng.ready)
     out_doc = {
         "ok": True,
         "schema_version": SCHEMA_VERSION,
-        "engine": f"RTMW3D-X + DepthV2 3D · {RTM_DEVICE_LABEL}" if (experimental_depth_fusion and depth_active) else f"RTMW3D-X v7.0 RSI · {RTM_DEVICE_LABEL}",
+        "engine": f"RTMW3D-X + DepthV2 3D · {RTM_DEVICE_LABEL}" if depth_active else f"RTMW3D-X · {RTM_DEVICE_LABEL}",
         "source_mode": "local_rtmw3d",
         "fps": round(eff_fps, 3),
         "device": RTM_DEVICE_LABEL,
@@ -1124,7 +1057,6 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
             return
 
         if path == "/api/health":
-            mem = load_rsi_memory(RSI_MEMORY_FILE)
             self._send_json({
                 "ok": True,
                 "schema_version": SCHEMA_VERSION,
@@ -1134,16 +1066,8 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
                 "experimental_depth_fusion_default": EXPERIMENTAL_DEPTH_FUSION_DEFAULT,
                 "device": RTM_DEVICE_LABEL,
                 "smpl": get_smpl_engine_status(),
-                "rsi_runs": mem.get("total_runs", 0),
-                "rsi_best_z": mem.get("best_z_scale", 0.55),
-                "depth_stage": (mem.get("depth_curriculum") or {}).get("stage", "LOCK"),
-                "depth_confidence": (mem.get("depth_curriculum") or {}).get("confidence", 0.0),
-                "depth_clips": (mem.get("depth_curriculum") or {}).get("clips_accepted", 0),
+                "mediapipe_local": _probe_local_mediapipe(),
             })
-            return
-
-        if path == "/api/rsi_memory":
-            self._send_json({"ok": True, "memory": load_rsi_memory(RSI_MEMORY_FILE)})
             return
 
         if path == "/api/analyze_cancel":
@@ -1459,17 +1383,6 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
                 self._send_json({"ok": False, "error": str(exc)}, 400)
             return
 
-        if self.path == "/api/rsi_learn_fix":
-            try:
-                payload = json.loads(raw.decode("utf-8"))
-                profile_key = str(payload.get("profile_key") or "REAL_LIFE_FULL_SOLO_NORMAL_DANCE")
-                delta = payload.get("delta") if isinstance(payload.get("delta"), dict) else {}
-                res = learn_from_user_fix(RSI_MEMORY_FILE, profile_key, delta)
-                self._send_json({"ok": True, **res})
-            except Exception as exc:
-                self._send_json({"ok": False, "error": str(exc)}, 400)
-            return
-
         if self.path == "/api/save_diagnostic_log":
             try:
                 payload = json.loads(raw.decode("utf-8"))
@@ -1555,28 +1468,6 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
                 self._send_json({"ok": True, "package_name": pkg_name, "pkg_path": str(named_path), "snapshots": len(saved_imgs), "flagged": len(pkg_doc["flagged_frames"])})
             except Exception as exc:
                 self._send_json({"ok": False, "error": str(exc)}, 400)
-            return
-
-        if self.path == "/api/gemini_vision_learn":
-            try:
-                payload = json.loads(raw.decode("utf-8"))
-                api_key = str(payload.get("api_key") or os.environ.get("GEMINI_API_KEY") or "").strip()
-                if not api_key:
-                    self._send_json({"ok": False, "error": "Chưa có Gemini API Key. Hãy nhập API key vào ô 'Gemini API Key' hoặc đặt biến môi trường GEMINI_API_KEY."}, 400)
-                    return
-                pkg_name, pkg_dir, pkg_doc, saved_imgs = _save_postprocess_package(payload)
-                result = _run_gemini_vision_learn(
-                    pkg_name=pkg_name,
-                    pkg_dir=pkg_dir,
-                    pkg_doc=pkg_doc,
-                    saved_imgs=saved_imgs,
-                    api_key=api_key,
-                    profile_key=str(payload.get("profile_key") or ""),
-                    rsi_memory_file=RSI_MEMORY_FILE,
-                )
-                self._send_json(result)
-            except Exception as exc:
-                self._send_json({"ok": False, "error": str(exc)}, 500)
             return
 
         if self.path == "/api/open_in_blender":

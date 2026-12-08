@@ -21,17 +21,10 @@ import {
   formatSmplHealthStatus,
 } from './solvers/studio_bridge.js';
 import { renderKfTimeline, computeScrubTimeFromClientX } from './timeline_ui.js';
-import { updateRigConfidenceColors } from './confidence_overlay.js';
-
-
-let mediaPipeVisionPromise = null;
-function loadMediaPipeVision() {
-  if (!mediaPipeVisionPromise) {
-    mediaPipeVisionPromise = import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm')
-      .catch((err) => { mediaPipeVisionPromise = null; throw err; });
-  }
-  return mediaPipeVisionPromise;
-}
+import { syncActorsConfidenceOverlay, toggleLimbOverrideInShot, swapActorIdsInShot } from './confidence_overlay.js';
+import { segmentFramesIntoShots } from './solvers/shot_framing.js';
+import { initOfflineMediaPipe, runOfflineMediaPipeVideoPass } from './mediapipe_offline.js';
+import { fuseMultiEngineSequences } from './solvers/multi_engine_fusion.js';
 
 
 
@@ -74,12 +67,10 @@ const el = {
   btnSaveDiag: document.getElementById('btnSaveDiag'),
   selMaxActors: document.getElementById('selMaxActors'),
   chkDepth: document.getElementById('chkDepth'),
-  chkRsi: document.getElementById('chkRsi'),
   chkConfOverlay: document.getElementById('chkConfOverlay'),
   btnToggleLimbSide: document.getElementById('btnToggleLimbSide'),
-  btnConfirmLearn: document.getElementById('btnConfirmLearn'),
+  btnSwapActors: document.getElementById('btnSwapActors'),
   chkFootLockIk: document.getElementById('chkFootLockIk'),
-  rsiStrip: document.getElementById('rsiStrip'),
   chkAutoCam: document.getElementById('chkAutoCam'),
   chkAutoMood: document.getElementById('chkAutoMood'),
   chkSnappy: document.getElementById('chkSnappy'),
@@ -100,10 +91,6 @@ const el = {
 
   btnAuditFrames: document.getElementById('btnAuditFrames'),
   btnExportPostPkg: document.getElementById('btnExportPostPkg'),
-  btnGeminiVisionLearn: document.getElementById('btnGeminiVisionLearn'),
-  geminiApiKey: document.getElementById('geminiApiKey'),
-  geminiPromptOut: document.getElementById('geminiPromptOut'),
-  btnCopyGeminiPrompt: document.getElementById('btnCopyGeminiPrompt'),
   ppPkgName: document.getElementById('ppPkgName'),
   ppFixSelect: document.getElementById('ppFixSelect'),
   btnApplyAiFixes: document.getElementById('btnApplyAiFixes'),
@@ -151,11 +138,6 @@ const el = {
   btnToolRotate: document.getElementById('btnToolRotate'),
   btnToolReset: document.getElementById('btnToolReset'),
   btnToolUndo: document.getElementById('btnToolUndo'),
-  batchLearnInput: document.getElementById('batchLearnInput'),
-  btnBatchLearn: document.getElementById('btnBatchLearn'),
-  btnStopBatchLearn: document.getElementById('btnStopBatchLearn'),
-  batchLearnBar: document.getElementById('batchLearnBar'),
-  batchLearnStatus: document.getElementById('batchLearnStatus'),
 };
 
 const ctx = el.overlayCanvas.getContext('2d');
@@ -186,10 +168,10 @@ let lastDiagSnapTime = -10;
 let lastRawResult = null;
 let lastMoodSampleTime = -10;
 let maxDetectedActors = 1;
-let serverEngineLabel = 'RTMW3D-X v7.0 RSI · GPU DirectML';
+let serverEngineLabel = 'RTMW3D-X · GPU DirectML';
 let lastVideoScrubT = -1;
 let activeZScale = 0.92;
-let lastRsiReport = null;
+let lastImportedSmplFrames = null;
 
 const moodSampleCanvas = document.createElement('canvas');
 moodSampleCanvas.width = 32;
@@ -544,48 +526,19 @@ resizeThree();
 
 
 
-let visionFileset = null;
-async function initPoseAI(maxPoses = 4) {
-  try {
-    el.aiDot.classList.remove('ready', 'error');
-    el.aiStatusText.textContent = `Đang khởi tạo Multi-Pose (${maxPoses} người · GPU RTX)...`;
-    const { FilesetResolver, PoseLandmarker } = await loadMediaPipeVision();
-    if (!visionFileset) {
-      visionFileset = await FilesetResolver.forVisionTasks(
-        'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm'
-      );
-    }
-    const modelUrl =
-      'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/1/pose_landmarker_heavy.task';
-    if (poseLandmarker) {
-      try { poseLandmarker.close(); } catch {}
-    }
-    try {
-      poseLandmarker = await PoseLandmarker.createFromOptions(visionFileset, {
-        baseOptions: { modelAssetPath: modelUrl, delegate: 'GPU' },
-        runningMode: 'VIDEO',
-        numPoses: maxPoses,
-        minPoseDetectionConfidence: 0.45,
-        minPosePresenceConfidence: 0.45,
-        minTrackingConfidence: 0.45,
-      });
-      el.aiStatusText.textContent = `Multi-Pose 3D (${maxPoses} người) Sẵn Sàng (GPU RTX)`;
-    } catch {
-      poseLandmarker = await PoseLandmarker.createFromOptions(visionFileset, {
-        baseOptions: { modelAssetPath: modelUrl, delegate: 'CPU' },
-        runningMode: 'VIDEO',
-        numPoses: maxPoses,
-      });
-      el.aiStatusText.textContent = `Multi-Pose 3D (${maxPoses} người) Sẵn Sàng (CPU)`;
-    }
+async function initPoseAI(maxPoses = 4, healthDoc = null) {
+  if (poseLandmarker) {
+    try { poseLandmarker.close(); } catch {}
+    poseLandmarker = null;
+  }
+  const mpRes = await initOfflineMediaPipe(maxPoses, healthDoc);
+  if (mpRes.available && mpRes.landmarker) {
+    poseLandmarker = mpRes.landmarker;
+    el.aiDot.classList.remove('error');
     el.aiDot.classList.add('ready');
-  } catch (err) {
-    console.error(err);
-    el.aiDot.classList.add('error');
-    el.aiStatusText.textContent = 'Lỗi tải AI (kiểm tra kết nối mạng)';
+    el.aiStatusText.textContent = `Offline AI Sẵn Sàng (${mpRes.delegate})`;
   }
 }
-initPoseAI(parseInt(el.selMaxActors.value, 10) || 4);
 el.selMaxActors.addEventListener('change', () => {
   initPoseAI(parseInt(el.selMaxActors.value, 10) || 4);
 });
@@ -595,18 +548,17 @@ async function pollServerGpuHealth() {
     const res = await fetch('/api/health');
     const h = await res.json();
     if (h.ok) {
+      if (!poseLandmarker && h.mediapipe_local?.available) {
+        initPoseAI(parseInt(el.selMaxActors.value, 10) || 4, h);
+      }
       if (h.rtmw3d === 'ready') {
-        serverEngineLabel = `RTMW3D-X v7.0 RSI · ${h.device || 'GPU'}`;
-        if (typeof h.rsi_best_z === 'number') activeZScale = Math.max(0.85, h.rsi_best_z);
+        serverEngineLabel = `RTMW3D-X · ${h.device || 'GPU'}`;
         el.aiDot.classList.remove('error');
         el.aiDot.classList.add('ready');
-        const stageVi = { LOCK: 'Khóa Z', CALIBRATE: 'Đang đo sâu', FLEX: 'Linh hoạt' };
-        const depthBit = h.depth_stage ? ` · Sâu ${stageVi[h.depth_stage] || h.depth_stage} (${h.depth_clips || 0} clip)` : '';
-        const shortStatus = h.depth_stage ? `GPU · ${stageVi[h.depth_stage] || 'sâu'}` : 'GPU sẵn sàng';
-        el.aiStatusText.textContent = shortStatus;
-        el.aiStatusText.title = `Sẵn sàng · ${h.device || 'GPU'}${h.depth_v2 ? ' + chiều sâu' : ''} · ${h.rsi_runs || 0} lần học${depthBit}`;
+        el.aiStatusText.textContent = 'GPU Offline sẵn sàng';
+        el.aiStatusText.title = `Sẵn sàng Offline · ${h.device || 'GPU'}${h.depth_v2 ? ' + DepthV2' : ''}`;
       } else if (h.rtmw3d === 'loading') {
-        el.aiStatusText.textContent = 'Đang nạp RTMW3D-X lên GPU RTX 3050 (chờ 5s)...';
+        el.aiStatusText.textContent = 'Đang nạp RTMW3D-X lên GPU RTX 3050...';
         setTimeout(pollServerGpuHealth, 1500);
       }
       if (el.smplStatusHint) {
@@ -763,6 +715,7 @@ function processMultiPoseResult(result, opts = {}) {
       dets.push({
         idx: i,
         actor_id: backendIds ? backendIds[i] : undefined,
+        bbox: (result.bboxes || [])[i] || null,
         wlm: result.worldLandmarks[i],
         lm2d: result.landmarks[i],
         footLock: (result.footLock || [])[i] || null,
@@ -913,12 +866,21 @@ function processMultiPoseResult(result, opts = {}) {
   drawMultiOverlay(solvedMeta);
   if (!opts.skipMood) sampleSceneMoodFromVideo(opts.tOverride ?? el.refVideo.currentTime ?? 0);
 
+  for (const snap of actorSnapshots) {
+    if (actors[snap.id]?.groupConfidence) {
+      snap.groupConfidence = JSON.parse(JSON.stringify(actors[snap.id].groupConfidence));
+    }
+  }
+  const hasIdAmbiguous = solvedMeta.some((m) => Boolean(m.idAmbiguous));
+  const primaryConf = actors[solvedMeta[0]?.slot]?.groupConfidence || null;
   const tNow = opts.tOverride !== undefined ? Number(opts.tOverride.toFixed(3)) : Number((el.refVideo.currentTime || 0).toFixed(3));
   const frameOut = {
     t: tNow,
     cut: Boolean(opts.isCut),
     source: solved.source,
     conf: Number(avgConf.toFixed(3)),
+    idAmbiguous: hasIdAmbiguous,
+    groupConfidence: primaryConf ? JSON.parse(JSON.stringify(primaryConf)) : null,
     pose: actorSnapshots[0].pose,
     actors: actorSnapshots,
     solvedMeta,
@@ -986,11 +948,11 @@ function drawMultiOverlay(solvedMeta) {
     ctx.strokeRect(ox + m.minX * rw, oy + m.minY * rh, (m.maxX - m.minX) * rw, (m.maxY - m.minY) * rh);
     ctx.setLineDash([]);
 
-    ctx.fillStyle = col;
-    ctx.fillRect(ox + m.minX * rw, Math.max(0, oy + m.minY * rh - 16), 34, 15);
+    ctx.fillStyle = m.idAmbiguous ? '#f97316' : col;
+    ctx.fillRect(ox + m.minX * rw, Math.max(0, oy + m.minY * rh - 16), m.idAmbiguous ? 56 : 34, 15);
     ctx.fillStyle = '#181816';
     ctx.font = 'bold 10px monospace';
-    ctx.fillText(`A${m.slot + 1}`, ox + m.minX * rw + 6, Math.max(11, oy + m.minY * rh - 5));
+    ctx.fillText(m.idAmbiguous ? `A${m.slot + 1}[ID?]` : `A${m.slot + 1}`, ox + m.minX * rw + 6, Math.max(11, oy + m.minY * rh - 5));
 
     ctx.strokeStyle = col;
     ctx.lineWidth = 2;
@@ -1223,7 +1185,6 @@ async function uploadDiagnosticLog(manual = false) {
           shorts: el.chkShorts.checked,
         },
         anomalies: diagAnomalies.slice(0, 30),
-        rsi_report: lastRsiReport,
         sample_frames: diagSampleFrames.slice(0, 20),
         snapshots: diagSnapshots.slice(0, 5),
       }),
@@ -1317,6 +1278,10 @@ function renderInterpolatedRtmFrame(tSec) {
     );
     rig.root.visible = true;
     actors[s].active = true;
+    if (a0.groupConfidence) actors[s].groupConfidence = a0.groupConfidence;
+  }
+  if (el.chkConfOverlay?.checked) {
+    syncActorsConfidenceOverlay(actors, true);
   }
 
   if (el.chkAutoCam.checked && f0.cam) {
@@ -1357,7 +1322,7 @@ function renderInterpolatedRtmFrame(tSec) {
 
 function animateLoop() {
   requestAnimationFrame(animateLoop);
-  if (!isScanningRtm && rtmPlaybackSeq.length > 0 && (el.selEngine.value === 'rtmw3d' || el.selEngine.value === 'cinema_smpl')) {
+  if (!isScanningRtm && rtmPlaybackSeq.length > 0 && (el.selEngine.value === 'auto_fusion' || el.selEngine.value === 'rtmw3d' || el.selEngine.value === 'cinema_smpl' || !poseLandmarker)) {
     if (rtmPlaybackSeq.length === 1) {
       if (isPlayingRtm) {
         renderInterpolatedRtmFrame(rtmPlaybackSeq[0].t);
@@ -1756,21 +1721,25 @@ async function runRtmw3dServerScan() {
   try {
     el.progressFill.style.width = '12%';
     const oe = getOneEuroParams(el.oneEuroRange?.value ?? 0.5);
-    const scanMode = el.selEngine.value === 'cinema_smpl' ? 'cinema_smpl' : 'local_rtmw3d';
+    const engineChoice = el.selEngine?.value || 'auto_fusion';
+    const isAutoFusion = engineChoice === 'auto_fusion';
+    const scanMode = engineChoice === 'cinema_smpl' ? 'cinema_smpl' : 'local_rtmw3d';
+    const maxActorsCfg = parseInt(el.selMaxActors.value, 10) || 4;
+    const footLockOn = el.chkFootLockIk ? el.chkFootLockIk.checked : true;
     const startOut = await startAnalyzeJob(currentMediaFile, {
-      max_actors: parseInt(el.selMaxActors.value, 10) || 4,
+      max_actors: maxActorsCfg,
       target_fps: targetFps,
       max_frames: 0,
       start_sec: startSec,
       end_sec: endSec,
       fast_track: true,
-      use_rsi: el.chkRsi ? el.chkRsi.checked : false,
-      use_depth: (typeof batchQueue !== 'undefined' && batchQueue.length > 1) ? false : (el.chkDepth ? el.chkDepth.checked : false),
+      use_rsi: false,
+      use_depth: el.chkDepth ? el.chkDepth.checked : false,
       video_style: el.selVideoStyle?.value || 'auto',
       mode: scanMode,
       one_euro_min_cutoff: oe.minCutoff,
       one_euro_beta: oe.beta,
-      foot_lock_ik: el.chkFootLockIk ? el.chkFootLockIk.checked : true,
+      foot_lock_ik: footLockOn,
     });
     if (!startOut.ok || !startOut.job_id) {
       el.logLine.textContent = `Lỗi khởi chạy GPU: ${startOut.error || 'unknown'}`;
@@ -1810,27 +1779,6 @@ async function runRtmw3dServerScan() {
     if (data.smpl_fallback_note && el.smplStatusHint) {
       el.smplStatusHint.textContent = data.smpl_fallback_note;
     }
-    lastRsiReport = data.rsi || null;
-    if (data.rsi && typeof data.rsi.best_z_scale === 'number') {
-      activeZScale = Math.max(0.85, data.rsi.best_z_scale);
-    }
-    if (data.rsi && el.rsiStrip) {
-      const r = data.rsi;
-      const chain = (r.passes || []).map((p) => `V${p.pass}: ${p.score}`).join(' → ');
-      const sign = r.gain >= 0 ? '+' : '';
-      el.rsiStrip.style.display = 'block';
-      el.rsiStrip.innerHTML =
-        `<strong style="color:var(--accent);">RSI TIẾN HÓA (${r.elapsed_ms}ms)</strong> · ` +
-        `${chain} <strong style="color:var(--accent);">(${sign}${r.gain} điểm)</strong> · ` +
-        `Sai số góc: <strong>${r.mean_reproj_deg}°</strong> · ` +
-        `Cứu mờ: <strong>${r.recovered_frames}f</strong> · ` +
-        `Triệt gai: <strong>${r.healed_spikes}</strong> · ` +
-        `Z-Scale: <strong>${r.best_z_scale}</strong> · ` +
-        `Kiểu video: <strong>${VIDEO_STYLE_LABELS[r.profile_tags?.style] || r.profile_tags?.style || '?'}</strong>` +
-        `${r.profile_tags?.style_source === 'user' ? ' (bạn chọn)' : ' (tự nhận)'} · ` +
-        `Trí nhớ RSI: <strong>${r.total_learned_runs} lần học</strong>`;
-      el.aiStatusText.textContent = `Sẵn Sàng · ${data.device || 'GPU'} · RSI (${r.total_learned_runs} lần học)`;
-    }
     el.progressFill.style.width = '94%';
     const frames = data.frames || [];
     const detOnly = frames.filter((rf) => isSmplRawFrame(rf) || (rf.worldLandmarks && rf.worldLandmarks.length > 0));
@@ -1853,7 +1801,7 @@ async function runRtmw3dServerScan() {
         const solved = processMultiPoseResult(
           hasSmpl
             ? rf
-            : { worldLandmarks: rf.worldLandmarks, landmarks: rf.landmarks, actor_ids: rf.actor_ids, footLock: rf.footLock, rigSignals: rf.rigSignals },
+            : { worldLandmarks: rf.worldLandmarks, landmarks: rf.landmarks, actor_ids: rf.actor_ids, bboxes: rf.bboxes, footLock: rf.footLock, rigSignals: rf.rigSignals },
           { tOverride: tVal, fps: rf.fps || data.fps || targetFps, snapInstant: isCut, isCut, skipMood: true }
         );
         if (solved) {
@@ -1876,6 +1824,43 @@ async function runRtmw3dServerScan() {
       }
     }
 
+    let fusionNote = '';
+    if (isAutoFusion && capturedFrames.length > 0) {
+      let mpPassFrames = [];
+      if (currentMediaKind === 'video' && poseLandmarker && el.refVideo?.readyState >= 2) {
+        el.logLine.textContent = 'Auto Fusion Pass 2: Đang quét MediaPipe Offline...';
+        mpPassFrames = await runOfflineMediaPipeVideoPass(
+          el.refVideo,
+          poseLandmarker,
+          capturedFrames.map((f) => f.t),
+          { fps: targetFps }
+        );
+      }
+      const smplCandidate = Array.isArray(lastImportedSmplFrames) && lastImportedSmplFrames.length > 0
+        ? lastImportedSmplFrames
+        : [];
+      const fusedOut = fuseMultiEngineSequences(
+        {
+          rtmw3dFrames: capturedFrames,
+          mediapipeFrames: mpPassFrames,
+          smplFrames: smplCandidate,
+        },
+        { maxActors: maxActorsCfg, fps: targetFps, zScale: activeZScale, footLockIk: footLockOn, oneEuro: oe }
+      );
+      if (fusedOut.ok && fusedOut.frames.length === capturedFrames.length) {
+        for (let i = 0; i < capturedFrames.length; i++) {
+          const ff = fusedOut.frames[i];
+          capturedFrames[i].actors = ff.actors;
+          capturedFrames[i].pose = ff.pose;
+          capturedFrames[i].shotId = ff.shotId;
+          capturedFrames[i].idAmbiguous = ff.idAmbiguous;
+          capturedFrames[i].source = 'auto_fusion';
+          if (rtmPlaybackSeq[i]) rtmPlaybackSeq[i].actors = ff.actors;
+        }
+        fusionNote = ` · Auto Fusion (${fusedOut.activeEngines.join('+')})`;
+      }
+    }
+
     if (capturedFrames.length > 2 && typeof postScanStabilizeAllActors === 'function') {
       postScanStabilizeAllActors();
     }
@@ -1883,17 +1868,6 @@ async function runRtmw3dServerScan() {
     el.progressFill.style.width = '100%';
     el.btnCapture.disabled = false;
     isScanningRtm = false;
-
-    if (data.rsi) {
-      activeRsiContext = {
-        profile_key: data.rsi.profile_key || 'REAL_LIFE_FULL_SOLO_NORMAL_DANCE',
-        profile_tags: data.rsi.profile_tags || { style: 'REAL_LIFE', shot: 'FULL_SOLO', motion: 'NORMAL_DANCE' },
-        ab_status: data.rsi.ab_status || 'Mặc định',
-        total_scans: data.rsi.total_scans ?? data.rsi.total_learned_runs ?? 0,
-        total_user_fixes: data.rsi.total_user_fixes ?? 0,
-      };
-      renderRsiContextLine();
-    }
 
     if (capturedFrames.length > 0) {
       el.btnOpenBlender.disabled = false;
@@ -1913,9 +1887,7 @@ async function runRtmw3dServerScan() {
       } else {
         renderInterpolatedRtmFrame(rtmPlaybackSeq[0].t);
       }
-      const depthLearn = (data.rsi && data.rsi.depth_learn) || data.depth_learn;
-      const depthNote = depthLearn ? ` Chiều sâu: ${depthLearn.reason}` : '';
-      el.logLine.textContent = `Xong ${data.elapsed_sec}s. GPU bắt khớp ${data.speed_fps} mẫu/giây trong ${data.pose_sec || '?'}s. Thấy người ${data.detected_frames}/${data.total_frames} mẫu.${depthNote}`;
+      el.logLine.textContent = `Xong ${data.elapsed_sec}s. GPU bắt khớp ${data.speed_fps} mẫu/giây trong ${data.pose_sec || '?'}s. Thấy người ${data.detected_frames}/${data.total_frames} mẫu${fusionNote}.`;
     } else {
       el.logLine.textContent = `GPU quét xong ${data.total_frames} frames (${data.elapsed_sec}s) nhưng đoạn này toàn cận mắt/phong cảnh, không có thân/tay nhân vật! Hãy tua chọn đoạn thấy người rõ.`;
     }
@@ -1976,6 +1948,7 @@ async function runSmplFileImport(file) {
     if (!data.ok) throw new Error(data.error || 'Import SMPL thất bại');
     serverEngineLabel = data.engine || 'Cinema SMPL Import';
     const frames = data.frames || [];
+    lastImportedSmplFrames = frames;
     let prevT = -99;
     for (let i = 0; i < frames.length; i++) {
       const rf = frames[i];
@@ -2032,15 +2005,22 @@ el.oneEuroRange?.addEventListener('input', () => {
 });
 el.selEngine?.addEventListener('change', () => {
   if (!el.btnCapture) return;
-  el.btnCapture.textContent = el.selEngine.value === 'cinema_smpl' ? 'Quét Cinema SMPL' : 'Quét & Ghi (GPU)';
+  if (el.selEngine.value === 'cinema_smpl') el.btnCapture.textContent = 'Quét Cinema SMPL';
+  else if (el.selEngine.value === 'auto_fusion') el.btnCapture.textContent = 'Quét Auto Fusion (GPU)';
+  else el.btnCapture.textContent = 'Quét & Ghi (GPU)';
 });
 
 el.btnCapture.addEventListener('click', () => {
-  if (el.selEngine.value === 'rtmw3d' || el.selEngine.value === 'cinema_smpl' || currentMediaKind !== 'video') {
+  if (el.selEngine.value === 'auto_fusion' || el.selEngine.value === 'rtmw3d' || el.selEngine.value === 'cinema_smpl' || currentMediaKind !== 'video') {
     runRtmw3dServerScan();
     return;
   }
-  if (!poseLandmarker) { el.logLine.textContent = 'Chờ AI khởi tạo xong!'; return; }
+  if (!poseLandmarker) {
+    el.logLine.textContent = 'MediaPipe local chưa có trong /vendor/mediapipe — tự chuyển êm sang Local RTMW3D (Offline)...';
+    el.selEngine.value = 'rtmw3d';
+    runRtmw3dServerScan();
+    return;
+  }
   isPlayingRtm = false; rtmPlaybackSeq = [];
   capturedFrames = []; diagSnapshots = []; diagSampleFrames = []; diagAnomalies = [];
   lastDiagSnapTime = -10; maxDetectedActors = 1;
@@ -2053,17 +2033,6 @@ el.btnCapture.addEventListener('click', () => {
 el.refVideo.addEventListener('ended', async () => {
   if (isCapturing) {
     isCapturing = false; el.btnCapture.disabled = false; el.progressFill.style.width = '100%';
-    if (lastRsiReport) {
-      activeRsiContext = {
-        profile_key: lastRsiReport.profile_key || 'REAL_LIFE_FULL_SOLO_NORMAL_DANCE',
-        profile_tags: lastRsiReport.profile_tags || { style: 'REAL_LIFE', shot: 'FULL_SOLO', motion: 'NORMAL_DANCE' },
-        ab_status: lastRsiReport.ab_status || 'Mặc định',
-        total_scans: lastRsiReport.total_scans ?? lastRsiReport.total_learned_runs ?? 0,
-        total_user_fixes: lastRsiReport.total_user_fixes ?? 0,
-      };
-      renderRsiContextLine();
-    }
-
     if (capturedFrames.length > 0) {
       el.btnOpenBlender.disabled = false; el.btnExportBlender.disabled = false; el.btnExportRoblox.disabled = false; el.btnSaveDiag.disabled = false;
       if (typeof enablePostProcessControls === 'function') enablePostProcessControls(true);
@@ -2139,7 +2108,7 @@ let lastAuditFlags = [];
 
 function enablePostProcessControls(enabled) {
   const btns = [
-    el.btnAuditFrames, el.btnExportPostPkg, el.btnGeminiVisionLearn, el.btnApplyAiFixes,
+    el.btnAuditFrames, el.btnExportPostPkg, el.btnApplyAiFixes,
     el.btnPpLeftFront, el.btnPpLeftBack, el.btnPpRightFront, el.btnPpRightBack,
     el.btnPpSmoothRange, el.btnPpDropArms, el.btnPpStraightLegs,
     el.btnKfPrev, el.btnKfNext, el.kfScrubber, el.kfJointSel,
@@ -2239,10 +2208,12 @@ function refreshPlaybackAfterPostProcess(seekT = null) {
   }
   const tShow = seekT ?? (currentMediaKind === 'video' ? (el.refVideo.currentTime || 0) : (capturedFrames[0]?.t || 0));
   renderInterpolatedRtmFrame(tShow);
+  if (el.chkConfOverlay?.checked) syncActorsConfidenceOverlay(actors, true);
   syncToRobloxBridge();
 }
 
 function postScanStabilizeAllActors() {
+  segmentFramesIntoShots(capturedFrames);
   if (capturedFrames.length < 3) return;
   const armKeys = ['leftUpperArm', 'leftLowerArm', 'rightUpperArm', 'rightLowerArm'];
   const limbKeys = [...armKeys, 'leftUpperLeg', 'leftLowerLeg', 'rightUpperLeg', 'rightLowerLeg'];
@@ -2467,16 +2438,6 @@ async function applyPostProcessAction(actionType, actorIdxOverride = null, tStar
   const midT = capturedFrames[idxs[Math.floor(idxs.length / 2)]].t;
   refreshPlaybackAfterPostProcess(midT);
   auditKeyframes();
-  const deltaMap = {
-    left_front: { arm_z_bias: 0.06 },
-    right_front: { arm_z_bias: 0.06 },
-    left_back: { arm_z_bias: -0.06 },
-    right_back: { arm_z_bias: -0.06 },
-    smooth: { smooth_alpha: 0.04 },
-    natural_motion: { smooth_alpha: 0.03 },
-    straight_legs: { lock_lower_body: true },
-  };
-  if (deltaMap[actionType]) reportRsiUserFix(deltaMap[actionType]);
   if (!ppBatchApplying) {
     showPpNotice('ok', `Đã sửa ${idxs.length} khung của nhân vật A${actorId + 1}: ${ppActionLabel(actionType)}.\nĐã áp vào mocap và quét lại lỗi.`);
   }
@@ -2793,120 +2754,6 @@ async function refreshAiFixList() {
 }
 el.ppFixSelect?.addEventListener('change', () => announceSelectedFix(true));
 refreshAiFixList();
-if (el.geminiApiKey) {
-  try { el.geminiApiKey.value = localStorage.getItem('mocap_gemini_api_key') || ''; } catch {}
-  el.geminiApiKey.addEventListener('change', () => {
-    try { localStorage.setItem('mocap_gemini_api_key', el.geminiApiKey.value.trim()); } catch {}
-  });
-}
-el.btnCopyGeminiPrompt?.addEventListener('click', async () => {
-  const txt = (el.geminiPromptOut?.value || '').trim();
-  if (!txt) return;
-  try {
-    await navigator.clipboard.writeText(txt);
-    const old = el.btnCopyGeminiPrompt.textContent;
-    el.btnCopyGeminiPrompt.textContent = 'Đã copy! Dán vào chat Antigravity';
-    setTimeout(() => { el.btnCopyGeminiPrompt.textContent = old; }, 2200);
-  } catch {
-    el.geminiPromptOut?.select();
-    document.execCommand('copy');
-  }
-});
-el.btnGeminiVisionLearn?.addEventListener('click', async () => {
-  if (capturedFrames.length === 0) {
-    showPpNotice('warn', 'Gemini Vision: chưa có dữ liệu mocap. Hãy quét video trước.');
-    return;
-  }
-  const btn = el.btnGeminiVisionLearn;
-  const oldLabel = btn ? btn.textContent : '';
-  const apiKey = (el.geminiApiKey?.value || '').trim();
-  if (apiKey) {
-    try { localStorage.setItem('mocap_gemini_api_key', apiKey); } catch {}
-  }
-  const pkgNameRaw = (el.ppPkgName?.value || '').trim() || `${currentVideoName}_gemini`;
-  if (btn) { btn.disabled = true; btn.textContent = 'Gemini đang xem…'; }
-  showPpNotice('busy', 'Đang chụp chuỗi chuyển động 3D (2D + Chính diện + Góc ngang) và gửi Gemini Vision xem & học…');
-  try {
-    const rawIdxs = getTargetFrameIndices();
-    const idxs = rawIdxs.length >= 10
-      ? rawIdxs
-      : Array.from({ length: capturedFrames.length }, (_, i) => i);
-    const pickSet = new Set();
-    const stride = Math.max(1, Math.floor(idxs.length / 8));
-    for (let i = 0; i < idxs.length; i += stride) pickSet.add(idxs[i]);
-    if (idxs.length) pickSet.add(idxs[idxs.length - 1]);
-    for (const fl of lastAuditFlags.slice(0, 4)) {
-      let bestI = 0, bestD = Infinity;
-      for (let i = 0; i < capturedFrames.length; i++) {
-        const d = Math.abs(capturedFrames[i].t - fl.t);
-        if (d < bestD) { bestD = d; bestI = i; }
-      }
-      pickSet.add(bestI);
-    }
-    const sortedIdxs = Array.from(pickSet).sort((a, b) => a - b).slice(0, 12);
-    const snaps = [];
-    for (const fi of sortedIdxs) {
-      const fr = capturedFrames[fi];
-      if (!fr) continue;
-      const seqMatch = rtmPlaybackSeq.reduce((best, cur) => (Math.abs(cur.t - fr.t) < Math.abs(best.t - fr.t) ? cur : best), rtmPlaybackSeq[0]);
-      if (seqMatch) {
-        renderInterpolatedRtmFrame(seqMatch.t);
-        const s = await captureSideBySideSnapshot(seqMatch.t, seqMatch.preview, seqMatch.solvedMeta, true);
-        const flagMatch = lastAuditFlags.find((fl) => Math.abs(fl.t - fr.t) < 0.06);
-        s.reason = flagMatch ? `A${flagMatch.actor + 1} ${flagMatch.reason}` : 'Chuyển động liên tục';
-        snaps.push(s);
-      }
-    }
-    const rStart = parseFloat(el.ppStartT?.value) || 0;
-    const rEnd = parseFloat(el.ppEndT?.value) || 0;
-    const allCompact = buildCompactPayload().frames;
-    const compactSlice = sortedIdxs.map((fi) => allCompact[fi]).filter(Boolean);
-    const payload = {
-      package_name: pkgNameRaw,
-      scene: currentVideoName,
-      range: { tStart: rStart, tEnd: rEnd },
-      flagged_frames: lastAuditFlags,
-      keyframes: compactSlice,
-      snapshots: snaps,
-      api_key: apiKey,
-      profile_key: activeRsiContext?.profile_key || '',
-    };
-    const res = await fetch('/api/gemini_vision_learn', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const out = await res.json().catch(() => ({ ok: false, error: `Server trả mã ${res.status}` }));
-    if (!out.ok) {
-      showPpNotice('err', `Gemini Vision thất bại.\n${out.error || 'Không rõ lỗi'}`);
-      return;
-    }
-    await refreshAiFixList();
-    if (el.ppFixSelect && out.fix_file && [...el.ppFixSelect.options].some((o) => o.value === out.fix_file)) {
-      el.ppFixSelect.value = out.fix_file;
-      announceSelectedFix(false);
-    }
-    const promptText = (out.antigravity_prompt || '').trim();
-    if (el.geminiPromptOut) el.geminiPromptOut.value = promptText;
-    if (el.btnCopyGeminiPrompt) el.btnCopyGeminiPrompt.disabled = !promptText;
-    const diagText = typeof out.motion_diagnosis === 'string'
-      ? out.motion_diagnosis
-      : (out.summary || `${out.diagnosis_count || 0} lỗi đã xác nhận đa góc nhìn`);
-    const visionReport =
-      `Gemini Vision (${out.model || 'auto'}) đã soi ${snaps.length} khung × 6 góc nhìn & tạo prompt sửa gốc!\n` +
-      `Tóm tắt: ${diagText}\n` +
-      `File prompt: ${out.prompt_file || '-'}\n` +
-      `Bấm "Copy prompt gửi Antigravity" bên trên rồi dán vào chat để sửa tận gốc.`;
-    showPpNotice('ok', visionReport);
-  } catch (err) {
-    showPpNotice('err', `Gemini Vision lỗi: ${err?.message || err}`);
-  } finally {
-    if (btn) {
-      btn.textContent = oldLabel || 'Gemini Vision Soi Lỗi → Tạo Prompt';
-      btn.disabled = capturedFrames.length === 0;
-    }
-  }
-});
 el.btnApplyAiFixes?.addEventListener('click', async () => {
   const btn = el.btnApplyAiFixes;
   const oldLabel = btn ? btn.textContent : '';
@@ -3556,23 +3403,36 @@ el.kfTimelineCanvas?.addEventListener('pointermove', (ev) => {
 });
 el.kfTimelineCanvas?.addEventListener('pointerup', () => { timelineDragging = false; });
 el.kfTimelineCanvas?.addEventListener('pointercancel', () => { timelineDragging = false; });
-el.chkConfOverlay?.addEventListener('change', () => {
-  const on = Boolean(el.chkConfOverlay.checked);
-  for (const a of (actors || [])) updateRigConfidenceColors(a?.rig, a?.groupConfidence, on);
-});
+el.chkConfOverlay?.addEventListener('change', () => syncActorsConfidenceOverlay(actors, el.chkConfOverlay.checked));
 el.btnToggleLimbSide?.addEventListener('click', () => {
-  const cur = capturedFrames[kfCurrentIdx];
-  if (!cur) return;
-  const sid = cur.shotId ?? 0;
-  const nextSide = (cur.limbOverrides?.leftArm === 'back') ? 'front' : 'back';
-  for (let i = kfCurrentIdx; i < capturedFrames.length; i++) {
-    if (i > kfCurrentIdx && (capturedFrames[i].cut || (capturedFrames[i].shotId ?? 0) !== sid)) break;
-    capturedFrames[i].limbOverrides = { ...(capturedFrames[i].limbOverrides || {}), leftArm: nextSide };
+  if (capturedFrames.length === 0) return;
+  pushPpUndoSnapshot();
+  const res = toggleLimbOverrideInShot(capturedFrames, kfCurrentIdx, el.kfJointSel?.value);
+  if (res) {
+    const actorId = parseInt(el.ppActorSel?.value || '0', 10) || 0;
+    const side = res.limbKey === 'rightArm' ? 'right' : 'left';
+    const forceFront = res.nextSide === 'front';
+    for (const fi of (res.indices || [])) {
+      const fObj = capturedFrames[fi];
+      const aSnap = (fObj?.actors || []).find((x) => x.id === actorId) || fObj?.actors?.[0];
+      if (aSnap) flipArmFrontBack(aSnap, fObj, side, forceFront);
+    }
+    userMarkedKeys.add(kfCurrentIdx);
+    refreshPlaybackAfterPostProcess(capturedFrames[kfCurrentIdx]?.t);
+    drawKfTimeline();
+    el.logLine.textContent = `Đã ghi đè ${res.limbKey} → ${res.nextSide.toUpperCase()} cho ${res.indices.length} frame trong Shot ${res.shotId}.`;
   }
-  if (typeof drawKfTimeline === 'function') drawKfTimeline();
 });
-el.btnConfirmLearn?.addEventListener('click', () => {
-  if (typeof fetch === 'function') fetch('/api/rsi_confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmed: true, idx: kfCurrentIdx }) }).catch(() => {});
+el.btnSwapActors?.addEventListener('click', () => {
+  if (capturedFrames.length === 0) return;
+  pushPpUndoSnapshot();
+  const res = swapActorIdsInShot(capturedFrames, rtmPlaybackSeq, kfCurrentIdx, 0, 1);
+  if (res && res.swappedFrames > 0) {
+    userMarkedKeys.add(kfCurrentIdx);
+    refreshPlaybackAfterPostProcess(capturedFrames[kfCurrentIdx]?.t);
+    drawKfTimeline();
+    el.logLine.textContent = `Đã hoán đổi ID A1 ↔ A2 trên ${res.swappedFrames} frame trong Shot ${res.shotId}.`;
+  }
 });
 window.addEventListener('resize', drawKfTimeline);
 el.selScanFps?.addEventListener('change', refreshScanFpsHint);
@@ -3609,47 +3469,9 @@ el.btnKfNextKey?.addEventListener('click', () => {
   if (next !== undefined) jumpToKfFrame(next);
 });
 
-let activeRsiContext = {
-  profile_key: 'REAL_LIFE_FULL_SOLO_NORMAL_DANCE',
-  profile_tags: { style: 'REAL_LIFE', shot: 'FULL_SOLO', motion: 'NORMAL_DANCE' },
-  ab_status: 'Mặc định',
-  total_scans: 0,
-  total_user_fixes: 0,
-};
-
-  function renderRsiContextLine() {
-  if (!el.rsiStrip) return;
-  const t = activeRsiContext.profile_tags || {};
-  const tagLine = `${t.style || 'REAL_LIFE'} · ${t.shot || 'FULL_SOLO'} · ${t.motion || 'NORMAL_DANCE'}`;
-  const d = activeRsiContext.depth_learn || (lastRsiReport && lastRsiReport.depth_learn) || null;
-  const stageVi = { LOCK: 'Khóa Z', CALIBRATE: 'Đang đo sâu', FLEX: 'Linh hoạt' };
-  const depthLine = d
-    ? `  |  Sâu: ${stageVi[d.stage] || d.stage} ${Math.round((d.confidence || 0) * 100)}% · ${d.clips_accepted || 0} clip`
-    : '';
-  el.rsiStrip.style.display = 'block';
-  el.rsiStrip.textContent = `RSI Hồ sơ: ${tagLine}  |  A/B Check: ${activeRsiContext.ab_status}  |  Quét: ${activeRsiContext.total_scans}  ·  Học sửa: ${activeRsiContext.total_user_fixes}${depthLine}`;
-}
-
-async function reportRsiUserFix(delta) {
-  try {
-    const res = await fetch('/api/rsi_learn_fix', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ profile_key: activeRsiContext.profile_key, delta }),
-    });
-    const out = await res.json();
-    if (out.ok) {
-      activeRsiContext.total_scans = out.total_scans ?? activeRsiContext.total_scans;
-      activeRsiContext.total_user_fixes = out.total_user_fixes ?? activeRsiContext.total_user_fixes;
-      renderRsiContextLine();
-    }
-  } catch {}
-}
-
 document.querySelectorAll('.insp-tab').forEach((btn) => {
   btn.addEventListener('click', () => {
     const targetId = btn.dataset.tab;
-
     document.querySelectorAll('.insp-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === targetId));
     document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === targetId));
   });
@@ -3678,105 +3500,5 @@ if (typeof ResizeObserver !== 'undefined') {
   if (el.threeContainer) vpObserver.observe(el.threeContainer);
   if (el.kfTimelineCanvas) vpObserver.observe(el.kfTimelineCanvas);
 }
-
-let batchLearnAborted = false;
-let batchLearnJobId = '';
-
-async function runSingleLearnClip(file) {
-  const sJson = await startAnalyzeJob(file, {
-    max_actors: parseInt(el.selMaxActors?.value || '2', 10) || 2,
-    target_fps: 8,
-    max_frames: 64,
-    start_sec: 0,
-    end_sec: 0,
-    fast_track: true,
-    use_rsi: true,
-    use_depth: true,
-    video_style: el.selVideoStyle?.value || 'auto',
-  });
-  if (!sJson.ok) throw new Error(sJson.error || 'Analyze start failed');
-  const jobId = sJson.job_id;
-  batchLearnJobId = jobId;
-  while (true) {
-    if (batchLearnAborted) {
-      try { await fetch(`/api/analyze_cancel?job=${encodeURIComponent(jobId)}`); } catch {}
-      throw new Error('Đã dừng học hàng loạt');
-    }
-    await new Promise((r) => setTimeout(r, 320));
-    const stRes = await fetch(`/api/analyze_status?job=${encodeURIComponent(jobId)}`);
-    const st = await stRes.json();
-    if (!st.ok) throw new Error(st.error || 'Status error');
-    if (st.status === 'done') return st.result;
-    if (st.status === 'error') throw new Error(st.error || 'GPU scan error');
-  }
-}
-
-async function runBatchDepthLearning(fileList) {
-  const files = Array.from(fileList || []).filter((f) => f.type.startsWith('video/') || /\.(mp4|webm|mov|mkv)$/i.test(f.name));
-  if (files.length === 0) return;
-  batchLearnAborted = false;
-  if (el.btnBatchLearn) el.btnBatchLearn.disabled = true;
-  if (el.btnStopBatchLearn) el.btnStopBatchLearn.disabled = false;
-  if (el.batchLearnBar) el.batchLearnBar.style.width = '0%';
-
-  for (let i = 0; i < files.length; i++) {
-    if (batchLearnAborted) break;
-    const f = files[i];
-    if (el.batchLearnStatus) {
-      el.batchLearnStatus.textContent = `Clip ${i + 1}/${files.length}: Đang học "${f.name}" trên RTX 3050...`;
-    }
-    try {
-      const res = await runSingleLearnClip(f);
-      const dl = (res.rsi && res.rsi.depth_learn) || res.depth_learn;
-      if (res.rsi) {
-        lastRsiReport = res.rsi;
-        activeRsiContext = {
-          profile_key: res.rsi.profile_key || activeRsiContext.profile_key,
-          profile_tags: res.rsi.profile_tags || activeRsiContext.profile_tags,
-          ab_status: res.rsi.ab_status || 'Mặc định',
-          total_scans: res.rsi.total_scans ?? activeRsiContext.total_scans,
-          total_user_fixes: res.rsi.total_user_fixes ?? activeRsiContext.total_user_fixes,
-          depth_learn: dl,
-        };
-        renderRsiContextLine();
-      }
-      if (el.batchLearnBar) {
-        el.batchLearnBar.style.width = `${Math.round(((i + 1) / files.length) * 100)}%`;
-      }
-      if (el.batchLearnStatus) {
-        const msg = dl ? dl.reason : `${res.detected_frames}/${res.total_frames}f`;
-        el.batchLearnStatus.textContent = `Xong ${i + 1}/${files.length} ("${f.name}") · ${msg}`;
-      }
-    } catch (err) {
-      if (batchLearnAborted) break;
-      if (el.batchLearnStatus) {
-        el.batchLearnStatus.textContent = `Bỏ qua clip ${i + 1}/${files.length} ("${f.name}"): ${err.message || err}`;
-      }
-    }
-    await new Promise((r) => setTimeout(r, 4000));
-  }
-
-  if (el.btnBatchLearn) el.btnBatchLearn.disabled = false;
-  if (el.btnStopBatchLearn) el.btnStopBatchLearn.disabled = true;
-  if (batchLearnAborted && el.batchLearnStatus) {
-    el.batchLearnStatus.textContent = 'Đã dừng học hàng loạt theo yêu cầu.';
-  } else if (el.batchLearnStatus) {
-    el.batchLearnStatus.textContent += ' · Hoàn tất khóa học!';
-  }
-}
-
-el.btnBatchLearn?.addEventListener('click', () => el.batchLearnInput?.click());
-el.batchLearnInput?.addEventListener('change', (ev) => {
-  if (ev.target.files?.length) runBatchDepthLearning(ev.target.files);
-  ev.target.value = '';
-});
-el.btnStopBatchLearn?.addEventListener('click', () => {
-  batchLearnAborted = true;
-  if (batchLearnJobId) {
-    fetch(`/api/analyze_cancel?job=${encodeURIComponent(batchLearnJobId)}`).catch(() => {});
-  }
-  if (el.btnStopBatchLearn) el.btnStopBatchLearn.disabled = true;
-  if (el.batchLearnStatus) el.batchLearnStatus.textContent = 'Đang cắt GPU... clip hiện tại sẽ dừng, không học clip sau.';
-});
 
 restoreLatestMocapFromServer();

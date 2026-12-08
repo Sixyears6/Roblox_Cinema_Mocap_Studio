@@ -1,6 +1,7 @@
 
 import * as THREE from '../../vendor/three/build/three.module.js';
 import { JOINT_KEYS, sanitizeQuat, clampSwingTwist, computeScapulaFollow, RIG_CONFIG } from './rig_solver.js';
+import { computeFloorClampY } from './shot_root.js';
 
 const B_LEFT_ARM = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
 const B_LEFT_ARM_INV = B_LEFT_ARM.clone().invert();
@@ -25,8 +26,8 @@ function clampByConfig(q, jointKey) {
   if (!lim) return sanitizeQuat(q);
   const isLeg = jointKey === 'leftUpperLeg' || jointKey === 'rightUpperLeg';
   const isArm = jointKey === 'leftUpperArm' || jointKey === 'rightUpperArm';
-  const minTw = isLeg ? Math.max(lim.minTwistRad, -0.50) : isArm ? Math.max(lim.minTwistRad, -1.15) : lim.minTwistRad;
-  const maxTw = isLeg ? Math.min(lim.maxTwistRad, 0.50) : isArm ? Math.min(lim.maxTwistRad, 1.15) : lim.maxTwistRad;
+  const minTw = isLeg ? Math.max(lim.minTwistRad, -0.50) : isArm ? Math.max(lim.minTwistRad, -0.65) : lim.minTwistRad;
+  const maxTw = isLeg ? Math.min(lim.maxTwistRad, 0.50) : isArm ? Math.min(lim.maxTwistRad, 0.65) : lim.maxTwistRad;
   return clampSwingTwist(q, lim.axis, lim.maxSwingRad, minTw, maxTw);
 }
 
@@ -125,7 +126,7 @@ export function solveSingleActorKalidokit(actorState, wlm, lm2d = null, opts = {
   const anchorX = ((lm2d?.[23]?.x ?? 0.5) + (lm2d?.[24]?.x ?? 0.5)) * 0.5;
   const xWorld = (anchorX - 0.5) * 4.6;
   const hp = solved.Hips?.worldPosition;
-  const yWorld = clamp(safeNum(hp?.y, 0) * 0.35, -0.45, 0.45);
+  const yWorld = computeFloorClampY(actorState.quats, RIG_CONFIG, actorState.baseRootY, clamp(safeNum(hp?.y, 0) * 0.35, -0.58, 0.45), true);
   actorState.pose.rootPos = [
     Number(xWorld.toFixed(4)),
     Number(yWorld.toFixed(4)),
