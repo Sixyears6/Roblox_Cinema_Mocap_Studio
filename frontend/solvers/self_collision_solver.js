@@ -3,6 +3,7 @@ import {
   collisionJointKeys, diagHasIssues, isFiniteVec, isHealthyQuat, isQuatLike, lockDistalJoints,
   newCollisionDiag, repairQuats, restoreSnapshot, snapshotQuats, warnCollisionOnce,
 } from './collision_guard.js';
+import { closestSegmentPair, separateLegs } from './leg_separation.js';
 
 const DOWN_VEC = new THREE.Vector3(0, -1, 0);
 const LEFT_VEC = new THREE.Vector3(1, 0, 0);
@@ -45,6 +46,9 @@ export function readCollisionDims(rigConfig = {}) {
     rBevel: 0.035,
     chestY: num(te.chestY, 0.329),
     chestZ: 0.0,
+    // Tên chuẩn: torsoEllipsoid.skinMargin = khe hở cứng tay–thân của bộ va chạm (mặc định 0.020).
+    // softMargin (0.045) là vùng mềm của arm_humanize, khái niệm khác: KHÔNG dùng làm torsoMargin.
+    // Config cũ không có skinMargin vẫn chạy với 0.020 như trước.
     torsoMargin: clamp(num(te.skinMargin, 0.020), 0.015, 0.025),
     rHead: 0.240,
     neckY: num(bl.neckY, 0.6089),
@@ -82,43 +86,6 @@ export function roundedBoxSdf(p, cx, cy, cz, rx, ry, rz, rBevel) {
   return outLen + inDist - rBevel;
 }
 
-function closestSegmentPair(a0, a1, b0, b1) {
-  const d1 = new THREE.Vector3().subVectors(a1, a0);
-  const d2 = new THREE.Vector3().subVectors(b1, b0);
-  const r = new THREE.Vector3().subVectors(a0, b0);
-  const a = d1.dot(d1);
-  const e = d2.dot(d2);
-  const f = d2.dot(r);
-  let s = 0;
-  let t = 0;
-  if (a <= 1e-8 && e <= 1e-8) {
-    return { pA: a0.clone(), pB: b0.clone(), dist: a0.distanceTo(b0), s: 0, t: 0 };
-  }
-  if (a <= 1e-8) {
-    t = clamp(f / e, 0, 1);
-  } else {
-    const c = d1.dot(r);
-    if (e <= 1e-8) {
-      s = clamp(-c / a, 0, 1);
-    } else {
-      const b = d1.dot(d2);
-      const denom = a * e - b * b;
-      s = denom > 1e-8 ? clamp((b * f - c * e) / denom, 0, 1) : 0;
-      t = (b * s + f) / e;
-      if (t < 0) {
-        t = 0;
-        s = clamp(-c / a, 0, 1);
-      } else if (t > 1) {
-        t = 1;
-        s = clamp((b - c) / a, 0, 1);
-      }
-    }
-  }
-  const pA = a0.clone().addScaledVector(d1, s);
-  const pB = b0.clone().addScaledVector(d2, t);
-  return { pA, pB, dist: pA.distanceTo(pB), s, t };
-}
-
 function closestPointOnSegment(a, b, pt) {
   const ab = new THREE.Vector3().subVectors(b, a);
   const lenSq = ab.lengthSq();
@@ -153,41 +120,43 @@ function buildArmSamples(Q, side, d) {
 }
 
 /**
- * Step 2: Anatomical Push-Out.
- * Deep interior points crossing inside chest width (|x| < rx - 0.04) are rescued forward (+Z)
- * even when occluded 3D depth sinks down to z = -0.15m, preventing lateral wing-flaring.
+ * Step 2: Anatomical Push-Out — vector đẩy một điểm mẫu của tay ra khỏi khối ngực (rounded box).
+ * Mọi trọng số đều liên tục (smoothstep), không có ngưỡng cứng nên không giật khi điểm di chuyển:
+ * - sx = sideSign * p.x: tọa độ theo bên của tay (dương = phía vai của tay đó, âm = đã vắt qua đường giữa).
+ * - Điểm ở phía giữa ngực (medial), depth hơi âm (độ sâu đơn camera hay báo sai): ưu tiên đẩy ra trước +Z,
+ *   không đẩy ngang. Chỉ khi sâu hẳn ra sau lưng (z < ~-0.165) mới đẩy ra sau.
+ * - Đẩy ngang (ra phía mép thân) chỉ khi điểm ở sát mép thân bên vai của nó, hoặc nằm ngoài dải chiều cao ngực.
+ * - zMin của mặt trước dùng đúng margin được truyền vào (không trộn torsoMargin khi gọi với limbMargin).
  */
-function computeTorsoPushDelta(p, rSample, margin, sideSign, d, isWristOrMid = false) {
+export function computeTorsoPushDelta(p, rSample, margin, sideSign, d, isWristOrMid = false) {
   const sdfBox = roundedBoxSdf(p, 0, d.chestY, d.chestZ, d.rx, d.ry, d.rz, d.rBevel);
   const dist = sdfBox - (rSample + margin);
   if (dist >= 0.025) return null;
 
-  const isFrontY = Math.abs(p.y - d.chestY) <= d.ry + 0.08;
+  const absX = Math.abs(p.x);
+  // Trong dải chiều cao ngực: thay ngưỡng cứng |dy| <= ry + 0.08 bằng dải mềm ry+0.04 .. ry+0.12.
+  const inY = 1 - smoothstep(d.ry + 0.04, d.ry + 0.12, Math.abs(p.y - d.chestY));
+  const inChestX = 1 - smoothstep(d.rx + 0.02, d.rx + 0.16, absX);
   const hardPen = dist < 0 ? -dist : 0;
-  const softCushion = (dist >= 0 && isFrontY && Math.abs(p.x) < d.rx) ? (1 - smoothstep(0.0, 0.025, dist)) * 0.003 : 0;
+  const softCushion = dist >= 0 ? (1 - smoothstep(0.0, 0.025, dist)) * 0.003 * inY * (1 - smoothstep(d.rx - 0.02, d.rx + 0.02, absX)) : 0;
   const pushMag = hardPen + softCushion;
   if (pushMag < 1e-5) return null;
 
-  const xSign = Math.abs(p.x) > 0.02 ? Math.sign(p.x) : sideSign;
-  const deepMedial = isWristOrMid && (sideSign * p.x < d.rx - 0.05);
-  const zFloor0 = deepMedial ? -0.16 : -0.06;
-  const zFloor1 = deepMedial ? -0.06 : -0.015;
+  // 0 = phía giữa ngực, 1 = sát mép thân bên vai của tay. Thay công tắc cứng deepMedial (sx < rx - 0.05).
+  const tEdge = isWristOrMid ? smoothstep(d.rx - 0.09, d.rx - 0.01, sideSign * p.x) : 1;
+  // Medial: trước hoàn toàn khi z >= -0.15, sau hoàn toàn khi z <= -0.18. Sát mép: dải cũ -0.06 .. -0.015.
+  const wFrontZ = (1 - tEdge) * smoothstep(-0.18, -0.15, p.z) + tEdge * smoothstep(-0.06, -0.015, p.z);
+  const wFront = inY * inChestX * wFrontZ;
+  const rest = 1 - wFront;
+  const wBack = rest * (1 - tEdge) * (1 - smoothstep(-0.16, -0.10, p.z));
+  const wLat = Math.max(0, rest - wBack);
 
-  const inChestX = 1 - smoothstep(d.rx + 0.02, d.rx + 0.16, Math.abs(p.x));
-  const inFrontZ = smoothstep(zFloor0, zFloor1, p.z);
-  const frontWeight = isFrontY ? (inChestX * inFrontZ) : 0;
-
-  if (frontWeight > 0.01) {
-    const zMin = d.rz + rSample + d.torsoMargin;
-    const dzFront = hardPen > 0 ? Math.max(zMin - p.z, pushMag) : pushMag;
-    const sideDir = new THREE.Vector3(xSign * pushMag, 0, 0);
-    const frontDir = new THREE.Vector3(0, 0, dzFront);
-    return sideDir.lerp(frontDir, frontWeight);
-  }
-  if (p.z < -d.rz * 0.65 && Math.abs(p.x) < d.rx) {
-    return new THREE.Vector3(0, 0, -pushMag);
-  }
-  return new THREE.Vector3(xSign * pushMag, 0, 0);
+  // Đủ để ra khỏi mặt trước khi đang lún sâu; chuyển dần theo độ lún để không nhảy ở biên lún/không lún.
+  const zMin = d.rz + rSample + margin;
+  const dzFront = pushMag + smoothstep(0, 0.01, hardPen) * Math.max(0, zMin - p.z - pushMag);
+  // Hướng ngang theo hình học (mặt bên gần nhất), lệch về phía vai của tay khi |x| ~ 0.
+  const xDir = clamp(p.x / 0.04 + 0.5 * sideSign, -1, 1);
+  return new THREE.Vector3(wLat * xDir * pushMag, 0, wFront * dzFront - wBack * pushMag);
 }
 
 function computeHeadPushDelta(pEl, pWr, sideSign, d) {
@@ -344,34 +313,15 @@ resolveArmVsTorsoAndHead(Q, backArm.side, d);
 resolveArmVsTorsoAndHead(Q, frontArm.side, d);
 return true;
 }
-function resolveLowerLegSeparation(Q, d) {
+function resolveLowerLegSeparation(Q, d, legCtx) {
 if (!hasQuats(Q, LEG_KEYS)) return;
-const qUL_L = safeUnitQuat(Q.leftUpperLeg);
-const qLL_L = safeUnitQuat(Q.leftLowerLeg);
-const qUL_R = safeUnitQuat(Q.rightUpperLeg);
-const qLL_R = safeUnitQuat(Q.rightLowerLeg);
-const pHipL = new THREE.Vector3(d.hipX, d.hipY, 0);
-const pHipR = new THREE.Vector3(-d.hipX, d.hipY, 0);
-const pKneeL = pHipL.clone().add(DOWN_VEC.clone().multiplyScalar(d.upperLegLen).applyQuaternion(qUL_L));
-const pAnkL = pKneeL.clone().add(DOWN_VEC.clone().multiplyScalar(d.lowerLegLen).applyQuaternion(qUL_L.clone().multiply(qLL_L)));
-const pKneeR = pHipR.clone().add(DOWN_VEC.clone().multiplyScalar(d.upperLegLen).applyQuaternion(qUL_R));
-const pAnkR = pKneeR.clone().add(DOWN_VEC.clone().multiplyScalar(d.lowerLegLen).applyQuaternion(qUL_R.clone().multiply(qLL_R)));
-const pair = closestSegmentPair(pKneeL, pAnkL, pKneeR, pAnkR);
-const minLegSep = d.rLeg * 2.0 + d.limbMargin;
-if (pair.dist >= minLegSep) return;
-const halfPush = 0.5 * (minLegSep - pair.dist) + 0.004;
-const vL = new THREE.Vector3().subVectors(pair.pA, pHipL);
-const vR = new THREE.Vector3().subVectors(pair.pB, pHipR);
-if (vL.lengthSq() > 1e-4) {
-const vLTarget = vL.clone().add(new THREE.Vector3(halfPush, 0, 0)).normalize();
-const qPushL = new THREE.Quaternion().setFromUnitVectors(vL.clone().normalize(), vLTarget);
-Q.leftUpperLeg.copy(qPushL.multiply(qUL_L)).normalize();
-}
-if (vR.lengthSq() > 1e-4) {
-const vRTarget = vR.clone().add(new THREE.Vector3(-halfPush, 0, 0)).normalize();
-const qPushR = new THREE.Quaternion().setFromUnitVectors(vR.clone().normalize(), vRTarget);
-Q.rightUpperLeg.copy(qPushR.multiply(qUL_R)).normalize();
-}
+const QL = { upper: safeUnitQuat(Q.leftUpperLeg), lower: safeUnitQuat(Q.leftLowerLeg) };
+const QR = { upper: safeUnitQuat(Q.rightUpperLeg), lower: safeUnitQuat(Q.rightLowerLeg) };
+const res = separateLegs(QL, QR, {
+hipX: d.hipX, hipY: d.hipY, upperLen: d.upperLegLen, lowerLen: d.lowerLegLen, minSep: d.rLeg * 2.0 + d.limbMargin,
+}, { segment: 'shin', footContact: legCtx?.footContact, budget: legCtx?.budget });
+if (res.rotL > 0) Q.leftUpperLeg.copy(QL.upper);
+if (res.rotR > 0) Q.rightUpperLeg.copy(QR.upper);
 }
 function resolveMultiActorArmContact(Q, d, state, otherActors, diag) {
 if (otherActors.length === 0) return;
@@ -444,7 +394,7 @@ const passes = [
 ['armTorsoHeadL', () => resolveArmVsTorsoAndHead(Q, 'L', d)],
 ['armTorsoHeadR', () => resolveArmVsTorsoAndHead(Q, 'R', d)],
 ['armVsArm', () => resolveArmVsArm(Q, d, st)],
-['legSeparation', () => resolveLowerLegSeparation(Q, d)],
+['legSeparation', () => resolveLowerLegSeparation(Q, d, st.legCtx)],
 ['multiActor', () => resolveMultiActorArmContact(Q, d, st, others, diag)],
 ];
 for (const [name, run] of passes) {

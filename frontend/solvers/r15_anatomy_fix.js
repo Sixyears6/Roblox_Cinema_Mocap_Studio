@@ -1,4 +1,6 @@
 import * as THREE from '../../vendor/three/build/three.module.js';
+import { separateLegs } from './leg_separation.js';
+import { isFiniteVec } from './collision_guard.js';
 
 const UP_VEC = new THREE.Vector3(0, 1, 0);
 const DOWN_VEC = new THREE.Vector3(0, -1, 0);
@@ -171,40 +173,31 @@ export function distributeTorsoArticulation(Q, lm2d) {
 /**
  * Fix 4: Enforce minimum inner-thigh clearance for blocky MrXen0 R15 legs
  * so leftUpperLeg and rightUpperLeg meshes never clip into each other.
+ * Đo khoảng cách 3D thật giữa hai đoạn đùi (hông->gối) thay vì chỉ X của gối kèm điều kiện |dz| < 0.24:
+ * chân co cao (gối lên theo Y) hoặc đá ra trước (theo Z) không còn bị đẩy; đẩy theo pháp tuyến 3D bằng
+ * quaternion ngắn nhất, tối đa 0.25 rad mỗi lượt, không xoắn đùi; chân trụ (opts.footContact) giữ nguyên.
+ * Trả { dist, deficit, rotL, rotR }.
  */
-export function enforceInnerThighClearance(Q, rigConfig) {
+export function enforceInnerThighClearance(Q, rigConfig, opts = {}) {
   const bl = rigConfig?.boneLengths || {};
-  const hipX = Array.isArray(bl.hipOffset) ? Math.abs(bl.hipOffset[0]) : 0.2058;
-  const hipY = Array.isArray(bl.hipOffset) ? bl.hipOffset[1] : -0.0452;
-  const upperLen = Number.isFinite(bl.UPPER_LEG_LEN) ? bl.UPPER_LEG_LEN : 0.3252;
-
-  const qL = safeUnitQuat(Q.leftUpperLeg);
-  const qR = safeUnitQuat(Q.rightUpperLeg);
-  const dL = DOWN_VEC.clone().multiplyScalar(upperLen).applyQuaternion(qL);
-  const dR = DOWN_VEC.clone().multiplyScalar(upperLen).applyQuaternion(qR);
-
-  const kneeLx = hipX + dL.x;
-  const kneeRx = -hipX + dR.x;
-  const zDiff = Math.abs(dL.z - dR.z);
-  const minSep = 0.33; // MrXen0 thigh half-width ~0.195m; 0.33m keeps clean non-clipping gap
-
-  if (zDiff < 0.24 && (kneeLx - kneeRx) < minSep) {
-    const deficit = minSep - (kneeLx - kneeRx);
-    const pushRad = clamp(Math.asin(clamp(deficit / (2 * Math.max(upperLen, 0.15)), 0, 0.85)), 0, 0.48);
-    // Outward abduction around +Z: +pushRad for left (+X), -pushRad for right (-X)
-    const qOutL = new THREE.Quaternion().setFromAxisAngle(FWD_VEC, pushRad);
-    const qOutR = new THREE.Quaternion().setFromAxisAngle(FWD_VEC, -pushRad);
-    Q.leftUpperLeg.copy(qOutL.multiply(qL)).normalize();
-    Q.rightUpperLeg.copy(qOutR.multiply(qR)).normalize();
-  }
-  void hipY;
+  const hip = isFiniteVec(bl.hipOffset, 2) ? bl.hipOffset : [0.2058, -0.0452];
+  const upperLen = Number.isFinite(bl.UPPER_LEG_LEN) && bl.UPPER_LEG_LEN > 0.01 ? bl.UPPER_LEG_LEN : 0.3252;
+  const lowerLen = Number.isFinite(bl.LOWER_LEG_LEN) && bl.LOWER_LEG_LEN > 0.01 ? bl.LOWER_LEG_LEN : 0.4303;
+  const QL = { upper: safeUnitQuat(Q.leftUpperLeg), lower: safeUnitQuat(Q.leftLowerLeg) };
+  const QR = { upper: safeUnitQuat(Q.rightUpperLeg), lower: safeUnitQuat(Q.rightLowerLeg) };
+  // MrXen0 thigh half-width ~0.195m; 0.33m keeps clean non-clipping gap (giữ nguyên ngưỡng cũ).
+  const res = separateLegs(QL, QR, { hipX: Math.abs(hip[0]), hipY: hip[1], upperLen, lowerLen, minSep: 0.33 },
+    { segment: 'thigh', footContact: opts.footContact, budget: opts.budget });
+  if (res.rotL > 0) Q.leftUpperLeg.copy(QL.upper);
+  if (res.rotR > 0) Q.rightUpperLeg.copy(QR.upper);
+  return res;
 }
 
 /**
  * Master anatomical post-pass for R15 poses solved from 3D/2D keypoints.
  * Keeps all 4 distal joints (hands, feet) strictly locked to identity.
  */
-export function applyR15AnatomyFixes(Q, lm2d, rigConfig) {
+export function applyR15AnatomyFixes(Q, lm2d, rigConfig, opts = {}) {
   if (!Q) return;
 
   // 1. Torso pitch/roll distribution into upperTorso
@@ -234,7 +227,7 @@ export function applyR15AnatomyFixes(Q, lm2d, rigConfig) {
     Q[ulKey].copy(fixedLeg.qUpper);
     Q[llKey].copy(fixedLeg.qLower);
   }
-  enforceInnerThighClearance(Q, rigConfig);
+  enforceInnerThighClearance(Q, rigConfig, opts);
 
   // 4. Strictly lock distal joints
   Q.leftHand.set(0, 0, 0, 1);

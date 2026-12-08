@@ -85,13 +85,26 @@ test('Fix 4: Inner-thigh clearance separates crossing blocky MrXen0 thighs and l
   Q.leftHand.setFromEuler(new THREE.Euler(0.5, 0.5, 0.5, 'XYZ'));
   Q.rightFoot.setFromEuler(new THREE.Euler(0.5, 0.5, 0.5, 'XYZ'));
 
-  applyR15AnatomyFixes(Q, null, rigConfig);
-
   const bl = rigConfig.boneLengths;
-  const dL = new THREE.Vector3(0, -bl.UPPER_LEG_LEN, 0).applyQuaternion(Q.leftUpperLeg);
-  const dR = new THREE.Vector3(0, -bl.UPPER_LEG_LEN, 0).applyQuaternion(Q.rightUpperLeg);
-  const sep = (Math.abs(bl.hipOffset[0]) + dL.x) - (-Math.abs(bl.hipOffset[0]) + dR.x);
-  assert.ok(sep >= 0.31, `Expected inner-thigh knee separation >= 0.31m, got ${sep.toFixed(3)}m`);
+  const kneeSep = () => {
+    const dL = new THREE.Vector3(0, -bl.UPPER_LEG_LEN, 0).applyQuaternion(Q.leftUpperLeg);
+    const dR = new THREE.Vector3(0, -bl.UPPER_LEG_LEN, 0).applyQuaternion(Q.rightUpperLeg);
+    return (Math.abs(bl.hipOffset[0]) + dL.x) - (-Math.abs(bl.hipOffset[0]) + dR.x);
+  };
+  const sep0 = kneeSep();
+  const qL0 = Q.leftUpperLeg.clone();
+  const qR0 = Q.rightUpperLeg.clone();
+
+  // Hotfix D: mỗi lượt tách đùi xoay tối đa 0.25 rad (trước đây tới 0.48 rad trong một lần, kèm xoắn đùi),
+  // nên khoảng cách đạt ngưỡng cũ 0.31m sau 2 frame giữ nguyên tư thế, không phải ngay frame đầu.
+  applyR15AnatomyFixes(Q, null, rigConfig);
+  const sep1 = kneeSep();
+  assert.ok(sep1 > sep0 + 0.05, `first frame must separate knees: ${sep0.toFixed(3)} -> ${sep1.toFixed(3)}`);
+  assert.ok(qL0.angleTo(Q.leftUpperLeg) <= 0.25 + 1e-9 && qR0.angleTo(Q.rightUpperLeg) <= 0.25 + 1e-9, 'per-frame thigh correction must be <= 0.25 rad');
+
+  applyR15AnatomyFixes(Q, null, rigConfig);
+  const sep = kneeSep();
+  assert.ok(sep >= 0.31, `Expected inner-thigh knee separation >= 0.31m after 2 frames, got ${sep.toFixed(3)}m`);
 
   for (const k of ['leftHand', 'rightHand', 'leftFoot', 'rightFoot']) {
     assert.ok(Q[k].angleTo(new THREE.Quaternion()) < 1e-6, `${k} must stay locked to identity`);

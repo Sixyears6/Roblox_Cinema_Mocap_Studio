@@ -30,14 +30,17 @@
       0.0
     ],
     "footBottomOffset": 0.105,
-    "kneeBottomOffset": 0.29
+    "kneeBottomOffset": 0.29,
+    "rArm": 0.125,
+    "rLeg": 0.145
   },
   "torsoEllipsoid": {
     "rx": 0.412,
     "ry": 0.33,
     "rz": 0.206,
     "chestY": 0.329,
-    "softMargin": 0.045
+    "softMargin": 0.045,
+    "skinMargin": 0.02
   },
   "COMPACT_KEY_MAP": {
     "lowerTorso": "lt",

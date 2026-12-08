@@ -7,6 +7,7 @@ import { resetLimbHypotheses, chooseFrontBackCandidate } from './limb_hypothesis
 import { isLandmarkInFrame, solveBlockyArmBasis } from './blocky_arm_solver.js';
 import { applyR15AnatomyFixes } from './r15_anatomy_fix.js';
 import { applySelfCollisionSolidContact } from './self_collision_solver.js';
+import { newLegPushBudget } from './leg_separation.js';
 
 export const RIG_CONFIG = rigConfig;
 export const ROBLOX_STUD_SCALE = rigConfig.ROBLOX_STUD_SCALE;
@@ -1329,9 +1330,11 @@ export function solveSingleActorPose(actorState, wlm, lm2d = null, opts = {}) {
 
   const lKneeBend = solveLegSide('L');
   const rKneeBend = solveLegSide('R');
-  applyR15AnatomyFixes(Q, lm2d, rigConfig);
+  // Tách chân: chân trụ không bị đẩy; đùi + ống chân dùng chung ngân sách 0.25 rad mỗi chân mỗi frame.
+  const legCtx = { footContact: footLock ? { L: Boolean(footLock.contactL), R: Boolean(footLock.contactR) } : null, budget: newLegPushBudget() };
+  applyR15AnatomyFixes(Q, lm2d, rigConfig, legCtx);
   const scState = actorState.selfCollisionState || (actorState.selfCollisionState = { frontArmLayer: null });
-  scState.isHardCut = isCut; scState.rootPos = actorState.pose.rootPos;
+  scState.isHardCut = isCut; scState.rootPos = actorState.pose.rootPos; scState.legCtx = legCtx;
   applySelfCollisionSolidContact(Q, rigConfig, scState, opts.otherActors || []);
   let minY = 1, maxY = 0, minX = 1, maxX = 0;
   for (const p of (lm2d || [])) {
