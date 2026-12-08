@@ -86,6 +86,16 @@ def main() -> int:
             "Manual QA",
         ),
         (
+            "MediaPipe Local Engine Selection & Init Diagnostics (Node.js ESM)",
+            ["node", "--test", str(TESTS_DIR / "test_mediapipe_engine.mjs")],
+            "Hotfix E",
+        ),
+        (
+            "Static MIME for MediaPipe module/WASM/model (unittest)",
+            [py, "-m", "unittest", "-v", str(TESTS_DIR / "test_static_mime.py")],
+            "Hotfix E3",
+        ),
+        (
             "Challenger Regressions — Backend/Blender (unittest)",
             [py, "-m", "unittest", "-v", str(TESTS_DIR / "test_challenger_regressions.py")],
             "Regressions AC3-AC6",

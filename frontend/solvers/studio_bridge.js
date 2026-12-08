@@ -655,6 +655,7 @@ export function buildMocapV2Payload(capturedFrames = [], opts = {}) {
     schema_version: 'mocap_v2',
     scene: opts.scene || 'scene_01',
     solver: 'multi-actor-quaternion-v5',
+    engine: opts.engine || undefined, // engine thực sự đã chạy (kể cả khi người dùng chọn chạy RTMW3D thay MediaPipe)
     maxActors: Math.max(1, Number(opts.maxActors) || 1),
     isShorts: Boolean(opts.isShorts),
     frames: capturedFrames

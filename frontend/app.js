@@ -23,7 +23,8 @@ import {
 import { renderKfTimeline, computeScrubTimeFromClientX } from './timeline_ui.js';
 import { syncActorsConfidenceOverlay, toggleLimbOverrideInShot, swapActorIdsInShot } from './confidence_overlay.js';
 import { segmentFramesIntoShots } from './solvers/shot_framing.js';
-import { probeLocalMediaPipeAssets, initOfflineMediaPipe, runOfflineMediaPipeVideoPass } from './mediapipe_offline.js';
+import { initOfflineMediaPipe, runOfflineMediaPipeVideoPass } from './mediapipe_offline.js';
+import { createMediaPipeController, decideCaptureRoute, describeMediaPipeStatus, engineRunLabel } from './engine_select.js';
 import { fuseMultiEngineSequences } from './solvers/multi_engine_fusion.js';
 import {
   findNearestFrameIndex,
@@ -55,6 +56,9 @@ const el = {
   shortsGuide: document.getElementById('shortsGuide'),
   btnSelectVideo: document.getElementById('btnSelectVideo'),
   selEngine: document.getElementById('selEngine'),
+  mpEngineStatus: document.getElementById('mpEngineStatus'),
+  btnMpRetry: document.getElementById('btnMpRetry'),
+  btnMpFallback: document.getElementById('btnMpFallback'),
   btnImportSmpl: document.getElementById('btnImportSmpl'),
   smplFileInput: document.getElementById('smplFileInput'),
   smplStatusHint: document.getElementById('smplStatusHint'),
@@ -163,7 +167,8 @@ const ACTOR_SHIRT_HEX = [0xC82B22, 0x1B4332, 0x2563EB, 0x9A5B13];
 
 
 
-let poseLandmarker = null;
+let poseLandmarker = null; // đồng bộ từ mpController (chỉ khác null khi landmarker đã khởi tạo xong)
+let lastEngineRun = null; // engine thực sự chạy ở lần quét gần nhất: { engine, delegate?, fallbackFrom?, mpPass? }
 let isCapturing = false;
 let capturedFrames = [];
 let lastVideoTime = -1;
@@ -541,21 +546,34 @@ resizeThree();
 
 
 
-async function initPoseAI(maxPoses = 4, healthDoc = null) {
-  if (poseLandmarker) {
-    try { poseLandmarker.close(); } catch {}
-    poseLandmarker = null;
+// MediaPipe Local: một lần khởi tạo tại một thời điểm; trạng thái idle/loading/ready/error hiện ở #mpEngineStatus.
+const mpController = createMediaPipeController({
+  initFn: initOfflineMediaPipe,
+  onChange: (st) => {
+    poseLandmarker = st.landmarker || null;
+    renderMediaPipeStatus(st);
+    updateFusionPassBadge();
+  },
+});
+function renderMediaPipeStatus(st = mpController.state) {
+  const info = describeMediaPipeStatus(st);
+  if (el.mpEngineStatus) {
+    el.mpEngineStatus.textContent = info.text;
+    el.mpEngineStatus.dataset.tone = info.tone;
   }
-  const mpRes = await initOfflineMediaPipe(maxPoses, healthDoc);
-  if (mpRes.available && mpRes.landmarker) {
-    poseLandmarker = mpRes.landmarker;
-    el.aiDot.classList.remove('error');
-    el.aiDot.classList.add('ready');
-    el.aiStatusText.textContent = `Offline AI Sẵn Sàng (${mpRes.delegate})`;
-  }
+  if (el.btnMpRetry) el.btnMpRetry.hidden = st.state !== 'error';
+  const route = decideCaptureRoute({ engine: el.selEngine?.value, mediaKind: currentMediaKind, mpState: st });
+  if (el.btnMpFallback) el.btnMpFallback.hidden = !(route.route === 'blocked' && route.canFallback);
+}
+function initPoseAI(maxPoses = 4, healthDoc = null) {
+  return mpController.init(maxPoses, healthDoc);
 }
 el.selMaxActors.addEventListener('change', () => {
   initPoseAI(parseInt(el.selMaxActors.value, 10) || 4);
+});
+el.btnMpRetry?.addEventListener('click', async () => {
+  const st = await mpController.retry(parseInt(el.selMaxActors.value, 10) || 4);
+  el.logLine.textContent = describeMediaPipeStatus(st).text;
 });
 
 async function pollServerGpuHealth() {
@@ -563,7 +581,8 @@ async function pollServerGpuHealth() {
     const res = await fetch('/api/health');
     const h = await res.json();
     if (h.ok) {
-      if (!poseLandmarker && h.mediapipe_local?.available) {
+      // Chỉ khởi tạo khi chưa từng thử; lỗi thì chờ người dùng bấm "Thử khởi tạo lại", không lặp theo nhịp poll.
+      if (mpController.state.state === 'idle') {
         initPoseAI(parseInt(el.selMaxActors.value, 10) || 4, h);
       }
       if (h.rtmw3d === 'ready') {
@@ -582,7 +601,12 @@ async function pollServerGpuHealth() {
         el.smplStatusHint.title = smplUi.title;
       }
     }
-  } catch {}
+  } catch (err) {
+    console.warn('[health] Không gọi được /api/health:', err);
+    el.aiStatusText.textContent = 'Không kết nối được server studio (/api/health)';
+    // MediaPipe vẫn thử khởi tạo một lần để báo đúng lý do (health_unreachable) thay vì đứng ở "chưa khởi tạo".
+    if (mpController.state.state === 'idle') initPoseAI(parseInt(el.selMaxActors.value, 10) || 4);
+  }
 }
 pollServerGpuHealth();
 
@@ -1185,7 +1209,7 @@ async function uploadDiagnosticLog(manual = false) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         scene: currentVideoName,
-        engine: el.selEngine.value === 'rtmw3d' ? serverEngineLabel : 'MediaPipe Live GPU',
+        engine: engineRunLabel(lastEngineRun || { engine: el.selEngine.value }),
         video_size: [el.refVideo.videoWidth || el.refImage.naturalWidth || 0, el.refVideo.videoHeight || el.refImage.naturalHeight || 0],
         total_frames: capturedFrames.length,
         max_actors: maxDetectedActors,
@@ -1217,6 +1241,7 @@ function buildCompactPayload() {
     maxActors: maxDetectedActors,
     isShorts: el.chkShorts.checked,
     snappy: el.chkSnappy.checked,
+    engine: lastEngineRun ? { ...lastEngineRun, label: engineRunLabel(lastEngineRun) } : null,
   });
 }
 
@@ -1681,7 +1706,6 @@ function loadVideoFile(file) {
 
   if (ext === 'gif' || file.type === 'image/gif') {
     currentMediaKind = 'gif';
-    el.selEngine.value = 'rtmw3d';
     el.refVideo.pause();
     el.refVideo.style.display = 'none';
     el.refImage.src = url;
@@ -1693,7 +1717,6 @@ function loadVideoFile(file) {
     el.logLine.textContent = 'Đã nạp Ảnh động (.GIF)! Bấm "Quét & Ghi Toàn Bộ Cảnh" để lõi RTMW3D-X (Anime/GIF) tách frame & bắt khớp 3D.';
   } else if (['png', 'jpg', 'jpeg', 'webp', 'bmp'].includes(ext) || file.type.startsWith('image/')) {
     currentMediaKind = 'image';
-    el.selEngine.value = 'rtmw3d';
     el.refVideo.pause();
     el.refVideo.style.display = 'none';
     el.refImage.src = url;
@@ -1735,7 +1758,7 @@ el.btnMarkEnd.addEventListener('click', () => {
   }
 });
 
-async function runRtmw3dServerScan() {
+async function runRtmw3dServerScan(opts = {}) {
   if (!currentMediaFile) return;
   capturedFrames = []; diagSnapshots = []; diagSampleFrames = []; diagAnomalies = [];
   rtmPlaybackSeq = []; isPlayingRtm = false; isScanningRtm = true; maxDetectedActors = 1; lastVideoScrubT = -1;
@@ -1753,7 +1776,7 @@ async function runRtmw3dServerScan() {
   try {
     el.progressFill.style.width = '12%';
     const oe = getOneEuroParams(el.oneEuroRange?.value ?? 0.5);
-    const engineChoice = el.selEngine?.value || 'auto_fusion';
+    const engineChoice = opts.engine || el.selEngine?.value || 'auto_fusion';
     const isAutoFusion = engineChoice === 'auto_fusion';
     const scanMode = engineChoice === 'cinema_smpl' ? 'cinema_smpl' : 'local_rtmw3d';
     const maxActorsCfg = parseInt(el.selMaxActors.value, 10) || 4;
@@ -1865,8 +1888,18 @@ async function runRtmw3dServerScan() {
           el.refVideo,
           poseLandmarker,
           capturedFrames.map((f) => f.t),
-          { fps: targetFps }
+          {
+            fps: targetFps,
+            onProgress: (done, total, st) => {
+              el.logLine.textContent = `Auto Fusion Pass 2 (MediaPipe ${mpController.state.delegate || ''}): ${done}/${total} · lỗi tua ${st.seekFailed} · lỗi detect ${st.detectFailed}`;
+            },
+          }
         );
+        const st = mpPassFrames.stats || {};
+        if (lastEngineRun) lastEngineRun.mpPass = { ok: st.ok, requested: st.requested, seekFailed: st.seekFailed, detectFailed: st.detectFailed };
+        if (st.seekFailed || st.detectFailed) console.warn('[Auto Fusion] MediaPipe pass có frame lỗi:', st);
+      } else if (lastEngineRun) {
+        lastEngineRun.mpPass = { skipped: currentMediaKind !== 'video' ? 'không phải video' : describeMediaPipeStatus(mpController.state).text };
       }
       const smplCandidate = Array.isArray(lastImportedSmplFrames) && lastImportedSmplFrames.length > 0
         ? lastImportedSmplFrames
@@ -1921,7 +1954,7 @@ async function runRtmw3dServerScan() {
       } else {
         renderInterpolatedRtmFrame(rtmPlaybackSeq[0].t);
       }
-      el.logLine.textContent = `Xong ${data.elapsed_sec}s. GPU bắt khớp ${data.speed_fps} mẫu/giây trong ${data.pose_sec || '?'}s. Thấy người ${data.detected_frames}/${data.total_frames} mẫu${fusionNote}.`;
+      el.logLine.textContent = `Xong ${data.elapsed_sec}s · ${engineRunLabel(lastEngineRun || { engine: engineChoice })}. GPU bắt khớp ${data.speed_fps} mẫu/giây trong ${data.pose_sec || '?'}s. Thấy người ${data.detected_frames}/${data.total_frames} mẫu${fusionNote}.`;
     } else {
       el.logLine.textContent = `GPU quét xong ${data.total_frames} frames (${data.elapsed_sec}s) nhưng đoạn này toàn cận mắt/phong cảnh, không có thân/tay nhân vật! Hãy tua chọn đoạn thấy người rõ.`;
     }
@@ -1970,7 +2003,9 @@ async function runSmplFileImport(file) {
   rtmPlaybackSeq = []; isPlayingRtm = false; isScanningRtm = true; maxDetectedActors = 1; lastVideoScrubT = -1;
   currentMediaKind = 'image';
   currentVideoName = file.name.replace(/\.[^/.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_') || 'smpl_scene';
+  // Người dùng chủ động nhập file SMPL: dropdown phản ánh nguồn dữ liệu vừa nạp.
   if (el.selEngine) el.selEngine.value = 'cinema_smpl';
+  lastEngineRun = { engine: 'cinema_smpl', delegate: 'nhập file' };
   el.progressFill.style.width = '18%';
   el.logLine.textContent = `Đang nhập Cinema SMPL "${file.name}"...`;
   try {
@@ -2037,7 +2072,17 @@ el.smplFileInput?.addEventListener('change', (e) => {
 el.oneEuroRange?.addEventListener('input', () => {
   if (el.oneEuroVal) el.oneEuroVal.textContent = Number(el.oneEuroRange.value).toFixed(2);
 });
+el.btnMpFallback?.addEventListener('click', () => {
+  // Người dùng chủ động chạy RTMW3D thay MediaPipe cho lần này; dropdown vẫn giữ 'mediapipe'.
+  lastEngineRun = { engine: 'rtmw3d', delegate: serverEngineLabel, fallbackFrom: el.selEngine.value };
+  el.logLine.textContent = `Đang chạy ${engineRunLabel(lastEngineRun)}...`;
+  runRtmw3dServerScan({ engine: 'rtmw3d' });
+});
 el.selEngine?.addEventListener('change', () => {
+  if (el.selEngine.value === 'mediapipe' && mpController.state.state === 'idle') {
+    initPoseAI(parseInt(el.selMaxActors.value, 10) || 4);
+  }
+  renderMediaPipeStatus();
   updateFusionPassBadge();
   if (!el.btnCapture) return;
   if (el.selEngine.value === 'cinema_smpl') el.btnCapture.textContent = 'Quét Cinema SMPL';
@@ -2046,16 +2091,19 @@ el.selEngine?.addEventListener('change', () => {
 });
 
 el.btnCapture.addEventListener('click', () => {
-  if (el.selEngine.value === 'auto_fusion' || el.selEngine.value === 'rtmw3d' || el.selEngine.value === 'cinema_smpl' || currentMediaKind !== 'video') {
+  // Giữ nguyên engine người dùng chọn. MediaPipe chưa sẵn sàng thì báo lý do, không tự chạy RTMW3D.
+  const route = decideCaptureRoute({ engine: el.selEngine.value, mediaKind: currentMediaKind, mpState: mpController.state });
+  if (route.route === 'server') {
+    lastEngineRun = { engine: route.engine, delegate: serverEngineLabel };
     runRtmw3dServerScan();
     return;
   }
-  if (!poseLandmarker) {
-    el.logLine.textContent = 'MediaPipe local chưa có trong /vendor/mediapipe — tự chuyển êm sang Local RTMW3D (Offline)...';
-    el.selEngine.value = 'rtmw3d';
-    runRtmw3dServerScan();
+  if (route.route === 'blocked') {
+    el.logLine.textContent = route.reason;
+    renderMediaPipeStatus();
     return;
   }
+  lastEngineRun = { engine: 'mediapipe', delegate: route.delegate };
   isPlayingRtm = false; rtmPlaybackSeq = [];
   capturedFrames = []; diagSnapshots = []; diagSampleFrames = []; diagAnomalies = [];
   lastDiagSnapTime = -10; maxDetectedActors = 1;
@@ -2616,15 +2664,20 @@ function restorePersistedManualQa() {
   renderFlagListAndTimeline();
 }
 
-function updateFusionPassBadge(mpStatus = null) {
+function updateFusionPassBadge() {
   if (!el.fusionPassBadge) return;
-  const mpOk = Boolean(poseLandmarker || mpStatus?.available);
-  const mpReason = mpStatus?.reason || (mpOk ? 'ok' : 'local_assets_missing');
+  const st = mpController.state;
+  const mpOk = st.state === 'ready';
+  const mpReason = st.reason || (mpOk ? 'ok' : 'local_assets_missing');
+  const mpNote = st.state === 'loading' ? 'đang khởi tạo...'
+    : st.state === 'idle' ? 'chưa khởi tạo'
+      : (st.state === 'error' && st.reason !== 'local_assets_missing') ? `lỗi khởi tạo (${st.reason})` : '';
   const smplCount = Array.isArray(lastImportedSmplFrames) ? lastImportedSmplFrames.length : 0;
   el.fusionPassBadge.textContent = formatFusionPassStatus({
     engineChoice: el.selEngine?.value || 'auto_fusion',
     mpAvailable: mpOk,
     mpReason,
+    mpNote,
     smplFramesCount: smplCount,
   });
 }
@@ -3631,5 +3684,6 @@ if (typeof ResizeObserver !== 'undefined') {
 restoreLatestMocapFromServer();
 
 
-// Sync initial 3-pass Auto Fusion badge
-probeLocalMediaPipeAssets().then((mp) => updateFusionPassBadge(mp)).catch(() => updateFusionPassBadge());
+// Sync initial 3-pass Auto Fusion badge + MediaPipe status line
+renderMediaPipeStatus();
+updateFusionPassBadge();

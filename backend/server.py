@@ -993,6 +993,16 @@ def analyze_media_bytes(
     return out_doc
 
 class MocapBridgeHandler(SimpleHTTPRequestHandler):
+    # Registry Windows có thể map .mjs -> text/plain; trình duyệt khi đó từ chối import() module MediaPipe.
+    # Đặt rõ MIME cho các file MediaPipe/three thay vì phụ thuộc mimetypes của máy.
+    extensions_map = {
+        **SimpleHTTPRequestHandler.extensions_map,
+        ".mjs": "text/javascript",
+        ".js": "text/javascript",
+        ".wasm": "application/wasm",
+        ".task": "application/octet-stream",
+    }
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(FRONTEND_DIR), **kwargs)
 

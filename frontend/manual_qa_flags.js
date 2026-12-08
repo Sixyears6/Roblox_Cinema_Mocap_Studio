@@ -124,11 +124,15 @@ export function formatFusionPassStatus({
   mpAvailable = false,
   mpReason = 'local_assets_missing',
   smplFramesCount = 0,
+  mpNote = '',
 } = {}) {
   const rtmTxt = 'RTMW3D: Sẵn sàng';
+  // mpNote: trạng thái thật của landmarker (đang khởi tạo / lỗi gì) khi file có nhưng chưa khởi tạo được.
   const mpTxt = mpAvailable
     ? 'MediaPipe Offline: Sẵn sàng'
-    : `MediaPipe Offline: Thiếu vendor/mediapipe (${mpReason === 'local_assets_missing' ? 'chạy scripts/setup_mediapipe_offline.py' : mpReason})`;
+    : mpNote
+      ? `MediaPipe Offline: ${mpNote}`
+      : `MediaPipe Offline: Thiếu vendor/mediapipe (${mpReason === 'local_assets_missing' ? 'chạy scripts/setup_mediapipe_offline.py' : mpReason})`;
   const smplTxt = smplFramesCount > 0
     ? `SMPL: Đã nạp (${smplFramesCount}f)`
     : 'SMPL: Chưa nạp (.npz/.json)';
