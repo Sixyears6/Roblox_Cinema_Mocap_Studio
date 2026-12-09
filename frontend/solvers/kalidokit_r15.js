@@ -1,12 +1,9 @@
 
 import * as THREE from '../../vendor/three/build/three.module.js';
-import { JOINT_KEYS, sanitizeQuat, clampSwingTwist, computeScapulaFollow, RIG_CONFIG } from './rig_solver.js';
+import { JOINT_KEYS, sanitizeQuat, clampTwistSafe, toR15Local, computeScapulaFollow, RIG_CONFIG } from './rig_solver.js';
 import { computeFloorClampY } from './shot_root.js';
 
-const B_LEFT_ARM = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
-const B_LEFT_ARM_INV = B_LEFT_ARM.clone().invert();
-const B_RIGHT_ARM = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -Math.PI / 2);
-const B_RIGHT_ARM_INV = B_RIGHT_ARM.clone().invert();
+
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const safeNum = (v, fb = 0) => (Number.isFinite(v) ? v : fb);
@@ -28,7 +25,7 @@ function clampByConfig(q, jointKey) {
   const isArm = jointKey === 'leftUpperArm' || jointKey === 'rightUpperArm';
   const minTw = isLeg ? Math.max(lim.minTwistRad, -0.50) : isArm ? Math.max(lim.minTwistRad, -0.65) : lim.minTwistRad;
   const maxTw = isLeg ? Math.min(lim.maxTwistRad, 0.50) : isArm ? Math.min(lim.maxTwistRad, 0.65) : lim.maxTwistRad;
-  return clampSwingTwist(q, lim.axis, lim.maxSwingRad, minTw, maxTw);
+  return clampTwistSafe(q, lim.axis, lim.maxSwingRad, minTw, maxTw);
 }
 
 
@@ -58,16 +55,10 @@ export function solveSingleActorKalidokit(actorState, wlm, lm2d = null, opts = {
 
 
 
-  const qLeftUA = clampByConfig(kalidoEulerToR15Quat(solved.LeftUpperArm).multiply(B_LEFT_ARM), 'leftUpperArm');
-  const qLeftLA = clampByConfig(
-    B_LEFT_ARM_INV.clone().multiply(kalidoEulerToR15Quat(solved.LeftLowerArm)).multiply(B_LEFT_ARM),
-    'leftLowerArm'
-  );
-  const qRightUA = clampByConfig(kalidoEulerToR15Quat(solved.RightUpperArm).multiply(B_RIGHT_ARM), 'rightUpperArm');
-  const qRightLA = clampByConfig(
-    B_RIGHT_ARM_INV.clone().multiply(kalidoEulerToR15Quat(solved.RightLowerArm)).multiply(B_RIGHT_ARM),
-    'rightLowerArm'
-  );
+  const qLeftUA = clampByConfig(toR15Local(kalidoEulerToR15Quat(solved.LeftUpperArm), 'leftUpperArm'), 'leftUpperArm');
+  const qLeftLA = clampByConfig(toR15Local(kalidoEulerToR15Quat(solved.LeftLowerArm), 'leftLowerArm'), 'leftLowerArm');
+  const qRightUA = clampByConfig(toR15Local(kalidoEulerToR15Quat(solved.RightUpperArm), 'rightUpperArm'), 'rightUpperArm');
+  const qRightLA = clampByConfig(toR15Local(kalidoEulerToR15Quat(solved.RightLowerArm), 'rightLowerArm'), 'rightLowerArm');
 
 
   const qLeftUL = clampByConfig(kalidoEulerToR15Quat(solved.LeftUpperLeg), 'leftUpperLeg');

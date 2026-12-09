@@ -513,9 +513,11 @@ export function solveFrameActorsV2(actors, rawFrame, opts = {}) {
     if (det && det.wlm) {
       const actor = attachRigHierarchy19(actors[s], THREE);
       const effFootLock = isCut ? null : (footLockIk ? (det.footLock || null) : null);
+      const allowKalidokitLimbs = Boolean(opts.allowKalidokitLimbs || globalThis.USE_KALIDOKIT_LIMBS);
       const useKalido = Boolean(
-        globalThis.USE_KALIDOKIT ||
-        (typeof document !== 'undefined' && document.getElementById('chkKalidokit')?.checked)
+        allowKalidokitLimbs &&
+        (globalThis.USE_KALIDOKIT ||
+          (typeof document !== 'undefined' && document.getElementById('chkKalidokit')?.checked))
       );
       const poseOpts = {
         alpha: useOneEuro ? 1.0 : alpha,

@@ -12,6 +12,15 @@ function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
 }
 
+function smoothstep01(x) {
+  const t = clamp(x, 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function wrapPi(a) {
+  return a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
+}
+
 function safeUnitQuat(q) {
   if (!q || !Number.isFinite(q.x) || !Number.isFinite(q.y) || !Number.isFinite(q.z) || !Number.isFinite(q.w)) {
     return new THREE.Quaternion();
@@ -45,7 +54,7 @@ function decomposeYawSwing(q) {
  * so the 3D distal direction stays accurate while lowerArm/lowerLeg never
  * bend sideways (Z=0) or twist unnaturally (Y=0).
  */
-export function enforceOneDofHinge(qUpperIn, qLowerIn, isLeg) {
+export function enforceOneDofHinge(qUpperIn, qLowerIn, isLeg, st = null) {
   const qUpper = safeUnitQuat(qUpperIn);
   const qLower = safeUnitQuat(qLowerIn);
 
@@ -54,30 +63,32 @@ export function enforceOneDofHinge(qUpperIn, qLowerIn, isLeg) {
   const rawBend = Math.atan2(horiz, clamp(-v.y, -1, 1));
   const maxBend = isLeg ? 2.48 : 2.50;
 
-  if (rawBend < 0.03) {
-    return { qUpper, qLower: new THREE.Quaternion() };
+  const maxPhi = isLeg ? 1.00 : 1.30;
+  let phiRaw = (horiz < 1e-3)
+    ? (st && Number.isFinite(st.phiRaw) ? st.phiRaw : 0)
+    : (isLeg ? Math.atan2(-v.x, -v.z) : Math.atan2(v.x, v.z));
+  if (st && Number.isFinite(st.phiRaw)) {
+    phiRaw = st.phiRaw + wrapPi(phiRaw - st.phiRaw);
   }
+  if (st) st.phiRaw = phiRaw;
 
-  // Prevent 180-deg twist on slight hyperextension (elbow bending backward or knee bending forward)
-  const hyperextended = isLeg ? (v.z > 0.04 && Math.abs(v.x) < 0.25 && rawBend < 0.45) : (v.z < -0.04 && Math.abs(v.x) < 0.25 && rawBend < 0.45);
-  if (hyperextended) {
-    return { qUpper, qLower: new THREE.Quaternion() };
+  const conf = smoothstep01((rawBend - 0.10) / 0.40);
+  let phi = clamp(phiRaw, -maxPhi, maxPhi) * conf;
+  if (st && Number.isFinite(st.phiApplied)) {
+    phi = st.phiApplied + clamp(phi - st.phiApplied, -0.5, 0.5);
   }
+  if (st) st.phiApplied = phi;
 
-  // Desired hinge angle around local +X:
-  // Elbow bends forward (+Z) -> negative X angle; Knee bends backward (-Z) -> positive X angle.
-  const theta = isLeg ? clamp(rawBend, 0, maxBend) : -clamp(rawBend, 0, maxBend);
-
-  // Twist angle phi around +Y that aligns local sagittal plane with v's horizontal projection.
-  let phi = isLeg ? Math.atan2(-v.x, -v.z) : Math.atan2(v.x, v.z);
-  const twistScale = clamp((rawBend - 0.02) / 0.10, 0, 1);
-  const maxTwist = isLeg ? 1.85 : 2.80;
-  phi = clamp(phi * twistScale, -maxTwist, maxTwist);
+  // Recompute hinge bend strictly inside the aligned hinge plane
+  const vH = v.clone().applyAxisAngle(UP_VEC, -phi);
+  const signedBend = Math.atan2(vH.z, -vH.y);
+  const bend = isLeg ? clamp(-signedBend, 0, maxBend) : clamp(signedBend, 0, maxBend);
+  const theta = isLeg ? bend : -bend;
 
   const qTwist = new THREE.Quaternion().setFromAxisAngle(UP_VEC, phi);
   const qUpperOut = qUpper.clone().multiply(qTwist).normalize();
   const qLowerOut = new THREE.Quaternion().setFromAxisAngle(LEFT_VEC, theta).normalize();
-  return { qUpper: qUpperOut, qLower: qLowerOut };
+  return { qUpper: qUpperOut, qLower: qLowerOut, phi };
 }
 
 /**
@@ -90,7 +101,8 @@ export function guardFrontFacingArmDepth(qUpperIn, qUpperWorld, lm2d, side) {
   if (!lm2d) return safeUnitQuat(qUpperIn);
   const qUpper = safeUnitQuat(qUpperIn);
   const chestFwd = FWD_VEC.clone().applyQuaternion(safeUnitQuat(qUpperWorld));
-  if (chestFwd.z < 0.35) return qUpper; // Only guard when facing camera
+  const wFace = smoothstep01((chestFwd.z - 0.25) / 0.25);
+  if (wFace <= 1e-4) return qUpper;
 
   const isLeft = side === 'L';
   const sh = lm2d[isLeft ? 11 : 12];
@@ -100,23 +112,29 @@ export function guardFrontFacingArmDepth(qUpperIn, qUpperWorld, lm2d, side) {
 
   const elVis = el.visibility ?? 0;
   const wrVis = wr?.visibility ?? 0;
-  if (elVis < 0.35) return qUpper;
+  const wElVis = smoothstep01((elVis - 0.30) / 0.25);
+  if (wElVis <= 1e-4) return qUpper;
 
   const vUA = DOWN_VEC.clone().applyQuaternion(qUpper).normalize();
-  if (vUA.z >= -0.32 || vUA.y > 0.82) return qUpper;
+  const wZ = smoothstep01((-0.32 - vUA.z) / 0.25);
+  const wY = 1 - smoothstep01((vUA.y - 0.76) / 0.16);
+  if (wZ * wY <= 1e-4) return qUpper;
 
-  // Raised arm in 2D (y is downward in image coords) or clearly visible wrist
-  const isRaised2d = el.y < sh.y + 0.10 || (wr && wrVis >= 0.35 && wr.y < sh.y + 0.08);
-  const isClearlyVisible = elVis >= 0.55 && wrVis >= 0.50;
-  if (!isRaised2d && !isClearlyVisible) return qUpper;
+  const wElRaise = smoothstep01(((sh.y + 0.14) - el.y) / 0.10);
+  const wWrRaise = (wr ? smoothstep01((wrVis - 0.30) / 0.20) * smoothstep01(((sh.y + 0.12) - wr.y) / 0.10) : 0);
+  const wVisBoth = wElVis * smoothstep01((wrVis - 0.45) / 0.20);
+  const wRaise = Math.max(wElRaise * wElVis, wWrRaise, wVisBoth * 0.65);
+  const w = wFace * wZ * wY * wRaise;
+  if (w <= 1e-4) return qUpper;
 
-  const targetZ = isRaised2d ? Math.abs(vUA.z) * 0.45 : -0.14;
+  const raiseBlend = Math.max(wElRaise, wWrRaise);
+  const targetZ = (-0.14) * (1 - raiseBlend) + (Math.abs(vUA.z) * 0.45) * raiseBlend;
   const vFixed = new THREE.Vector3(vUA.x, vUA.y, targetZ);
   if (vFixed.lengthSq() < 1e-6) return qUpper;
   vFixed.normalize();
 
-  const qCorr = new THREE.Quaternion().setFromUnitVectors(vUA, vFixed);
-  return qCorr.multiply(qUpper).normalize();
+  const qFull = new THREE.Quaternion().setFromUnitVectors(vUA, vFixed);
+  return ID_QUAT.clone().slerp(qFull, w).multiply(qUpper).normalize();
 }
 
 /**
@@ -209,12 +227,15 @@ export function applyR15AnatomyFixes(Q, lm2d, rigConfig, opts = {}) {
     .multiply(safeUnitQuat(Q.upperTorso))
     .normalize();
 
+  const hState = opts.hingeState || null;
+  const getSt = (key) => (hState ? (hState[key] || (hState[key] = {})) : null);
+
   // 2. Front-facing arm depth guard + 1-DOF elbow hinge
   for (const side of ['L', 'R']) {
     const uaKey = side === 'L' ? 'leftUpperArm' : 'rightUpperArm';
     const laKey = side === 'L' ? 'leftLowerArm' : 'rightLowerArm';
     const qUaGuarded = guardFrontFacingArmDepth(Q[uaKey], qUpperWorld, lm2d, side);
-    const fixedArm = enforceOneDofHinge(qUaGuarded, Q[laKey], false);
+    const fixedArm = enforceOneDofHinge(qUaGuarded, Q[laKey], false, getSt(uaKey));
     Q[uaKey].copy(fixedArm.qUpper);
     Q[laKey].copy(fixedArm.qLower);
   }
@@ -223,7 +244,7 @@ export function applyR15AnatomyFixes(Q, lm2d, rigConfig, opts = {}) {
   for (const side of ['L', 'R']) {
     const ulKey = side === 'L' ? 'leftUpperLeg' : 'rightUpperLeg';
     const llKey = side === 'L' ? 'leftLowerLeg' : 'rightLowerLeg';
-    const fixedLeg = enforceOneDofHinge(Q[ulKey], Q[llKey], true);
+    const fixedLeg = enforceOneDofHinge(Q[ulKey], Q[llKey], true, getSt(ulKey));
     Q[ulKey].copy(fixedLeg.qUpper);
     Q[llKey].copy(fixedLeg.qLower);
   }

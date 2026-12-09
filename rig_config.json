@@ -159,7 +159,8 @@
       ],
       "maxSwingRad": 3.1416,
       "minTwistRad": -1.65,
-      "maxTwistRad": 1.65
+      "maxTwistRad": 1.65,
+      "baseTwistCapRad": 0.65
     },
     "rightUpperArm": {
       "axis": [
@@ -169,7 +170,8 @@
       ],
       "maxSwingRad": 3.1416,
       "minTwistRad": -1.65,
-      "maxTwistRad": 1.65
+      "maxTwistRad": 1.65,
+      "baseTwistCapRad": 0.65
     },
     "leftLowerArm": {
       "axis": [
@@ -178,8 +180,8 @@
         0
       ],
       "maxSwingRad": 2.68,
-      "minTwistRad": -1.45,
-      "maxTwistRad": 1.45
+      "minTwistRad": -0.35,
+      "maxTwistRad": 0.35
     },
     "rightLowerArm": {
       "axis": [
@@ -188,8 +190,8 @@
         0
       ],
       "maxSwingRad": 2.68,
-      "minTwistRad": -1.45,
-      "maxTwistRad": 1.45
+      "minTwistRad": -0.35,
+      "maxTwistRad": 0.35
     },
     "leftHand": {
       "axis": [

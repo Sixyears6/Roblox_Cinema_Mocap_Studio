@@ -1,9 +1,12 @@
 const HYSTERESIS_MARGIN = 0.18;
+const STRONG_SWITCH_MARGIN = 0.30;
+const MIN_SWITCH_FRAMES = 3;
 
 export function resetLimbHypotheses(actorState) {
   if (!actorState) return;
   actorState.limbSideState = {};
   actorState.limbAmbiguous = {};
+  actorState.limbPendingSwitch = {};
 }
 
 function pointInsideEllipsoidPenalty(pos, ellipsoid) {
@@ -51,34 +54,48 @@ function scoreCandidate(cand, evalCtx) {
 
 export function chooseFrontBackCandidate(actorState, limbKey, candFront, candBack, evalCtx = {}) {
   if (actorState && !actorState.limbSideState) actorState.limbSideState = {};
+  if (actorState && !actorState.limbPendingSwitch) actorState.limbPendingSwitch = {};
 
   const override = evalCtx?.userOverride;
   if (override === 'front' || override === 'back') {
     const candidate = override === 'front' ? candFront : candBack;
     if (actorState?.limbSideState) actorState.limbSideState[limbKey] = override;
+    if (actorState?.limbPendingSwitch) actorState.limbPendingSwitch[limbKey] = null;
     return { side: override, candidate, ambiguous: false, scoreDiff: 1.0 };
   }
 
   const costFront = scoreCandidate(candFront, evalCtx);
   const costBack = scoreCandidate(candBack, evalCtx);
   const scoreDiff = Math.abs(costFront - costBack);
+  const hasPrev = Boolean(actorState?.limbSideState?.[limbKey]);
   const prevSide = actorState?.limbSideState?.[limbKey] || 'front';
+  const minFrames = Number.isFinite(evalCtx?.minSwitchFrames) ? evalCtx.minSwitchFrames : MIN_SWITCH_FRAMES;
 
   let side = prevSide;
   let ambiguous = false;
+  const wantsSwitch = prevSide === 'front'
+    ? (costBack + HYSTERESIS_MARGIN <= costFront)
+    : (costFront + HYSTERESIS_MARGIN <= costBack);
+  const targetSide = prevSide === 'front' ? 'back' : 'front';
 
-  if (prevSide === 'front') {
-    if (costBack + HYSTERESIS_MARGIN <= costFront) {
-      side = 'back';
-    } else if (scoreDiff < HYSTERESIS_MARGIN) {
-      ambiguous = true;
+  if (wantsSwitch) {
+    if (!hasPrev || scoreDiff >= STRONG_SWITCH_MARGIN || minFrames <= 1) {
+      side = targetSide;
+      if (actorState?.limbPendingSwitch) actorState.limbPendingSwitch[limbKey] = null;
+    } else {
+      const pend = actorState?.limbPendingSwitch?.[limbKey];
+      const count = (pend && pend.target === targetSide ? pend.count : 0) + 1;
+      if (count >= minFrames) {
+        side = targetSide;
+        if (actorState?.limbPendingSwitch) actorState.limbPendingSwitch[limbKey] = null;
+      } else {
+        if (actorState?.limbPendingSwitch) actorState.limbPendingSwitch[limbKey] = { target: targetSide, count };
+        ambiguous = true;
+      }
     }
   } else {
-    if (costFront + HYSTERESIS_MARGIN <= costBack) {
-      side = 'front';
-    } else if (scoreDiff < HYSTERESIS_MARGIN) {
-      ambiguous = true;
-    }
+    if (actorState?.limbPendingSwitch) actorState.limbPendingSwitch[limbKey] = null;
+    if (scoreDiff < HYSTERESIS_MARGIN) ambiguous = true;
   }
 
   if (actorState?.limbSideState) actorState.limbSideState[limbKey] = side;
