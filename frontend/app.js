@@ -1,4 +1,12 @@
 import * as THREE from 'three';
+import { el } from './app_elements.js';
+import { createActorFactory } from './actor_factory.js';
+import { createDiagnostics } from './diagnostics.js';
+import { configureRenderer, initializeStudioTheme } from './studio_theme.js';
+import { initSceneSet } from './scene_set.js';
+import { findFrameAtOrBefore, blendFingerPoses } from './frame_interpolation.js';
+import { initAiFixUi } from './ai_fix_ui.js';
+import { initVrmPoseTestUi } from './vrm_pose_test_ui.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
@@ -55,159 +63,6 @@ import { generateBlenderSkirtPhysicsScript } from './exporters/skirt_physics.js'
 
 
 
-const el = {
-  aiDot: document.getElementById('aiDot'),
-  aiStatusText: document.getElementById('aiStatusText'),
-  btnThemeToggle: document.getElementById('btnThemeToggle'),
-  videoMetaBadge: document.getElementById('videoMetaBadge'),
-  formatBadge: document.getElementById('formatBadge'),
-  gpuBadge: document.getElementById('gpuBadge'),
-  refVideo: document.getElementById('refVideo'),
-  refImage: document.getElementById('refImage'),
-  overlayCanvas: document.getElementById('overlayCanvas'),
-  dropzone: document.getElementById('dropzone'),
-  fileInput: document.getElementById('fileInput'),
-  threeContainer: document.getElementById('threeContainer'),
-  shortsGuide: document.getElementById('shortsGuide'),
-  btnSelectVideo: document.getElementById('btnSelectVideo'),
-  btnWebcam: document.getElementById('btnWebcam'),
-  btnUpperBodyMode: document.getElementById('btnUpperBodyMode'),
-  selEngine: document.getElementById('selEngine'),
-  mpEngineStatus: document.getElementById('mpEngineStatus'),
-  btnMpRetry: document.getElementById('btnMpRetry'),
-  btnMpFallback: document.getElementById('btnMpFallback'),
-  btnImportSmpl: document.getElementById('btnImportSmpl'),
-  smplFileInput: document.getElementById('smplFileInput'),
-  smplStatusHint: document.getElementById('smplStatusHint'),
-  selVideoStyle: document.getElementById('selVideoStyle'),
-  selScanFps: document.getElementById('selScanFps'),
-  scanFpsHint: document.getElementById('scanFpsHint'),
-  trimStart: document.getElementById('trimStart'),
-  trimEnd: document.getElementById('trimEnd'),
-  btnMarkStart: document.getElementById('btnMarkStart'),
-  btnMarkEnd: document.getElementById('btnMarkEnd'),
-  btnLoadAsset: document.getElementById('btnLoadAsset'),
-  assetInput: document.getElementById('assetInput'),
-  chkShowBones: document.getElementById('chkShowBones'),
-  chkVrmBoneLimits: document.getElementById('chkVrmBoneLimits'),
-  btnVrmResetPose: document.getElementById('btnVrmResetPose'),
-  chkShowColliders: document.getElementById('chkShowColliders'),
-  vrmColliderStatus: document.getElementById('vrmColliderStatus'),
-  btnPlayPause: document.getElementById('btnPlayPause'),
-  btnCapture: document.getElementById('btnCapture'),
-  btnOpenBlender: document.getElementById('btnOpenBlender'),
-  btnExportBlender: document.getElementById('btnExportBlender'),
-  btnExportRoblox: document.getElementById('btnExportRoblox'),
-  btnReloadSceneSet: document.getElementById('btnReloadSceneSet'),
-  btnSaveDiag: document.getElementById('btnSaveDiag'),
-  selMaxActors: document.getElementById('selMaxActors'),
-  chkDepth: document.getElementById('chkDepth'),
-  chkConfOverlay: document.getElementById('chkConfOverlay'),
-  btnToggleLimbSide: document.getElementById('btnToggleLimbSide'),
-  btnSwapActors: document.getElementById('btnSwapActors'),
-  chkFootLockIk: document.getElementById('chkFootLockIk'),
-  chkAutoCam: document.getElementById('chkAutoCam'),
-  chkAutoMood: document.getElementById('chkAutoMood'),
-  chkSnappy: document.getElementById('chkSnappy'),
-  chkShorts: document.getElementById('chkShorts'),
-  smoothRange: document.getElementById('smoothRange'),
-  smoothVal: document.getElementById('smoothVal'),
-  oneEuroRange: document.getElementById('oneEuroRange'),
-  oneEuroVal: document.getElementById('oneEuroVal'),
-  progressFill: document.getElementById('progressFill'),
-  logLine: document.getElementById('logLine'),
-  mShotType: document.getElementById('mShotType'),
-  mFocal: document.getElementById('mFocal'),
-  mConfidence: document.getElementById('mConfidence'),
-  mFrames: document.getElementById('mFrames'),
-  mTorso: document.getElementById('mTorso'),
-  mArms: document.getElementById('mArms'),
-  mCam: document.getElementById('mCam'),
-
-  btnAuditFrames: document.getElementById('btnAuditFrames'),
-  btnExportPostPkg: document.getElementById('btnExportPostPkg'),
-  ppPkgName: document.getElementById('ppPkgName'),
-  ppFixSelect: document.getElementById('ppFixSelect'),
-  btnApplyAiFixes: document.getElementById('btnApplyAiFixes'),
-  ppActorSel: document.getElementById('ppActorSel'),
-  ppStartT: document.getElementById('ppStartT'),
-  ppEndT: document.getElementById('ppEndT'),
-  btnPpUseNow: document.getElementById('btnPpUseNow'),
-  ppCurInfo: document.getElementById('ppCurInfo'),
-  btnPpLeftFront: document.getElementById('btnPpLeftFront'),
-  btnPpLeftBack: document.getElementById('btnPpLeftBack'),
-  btnPpRightFront: document.getElementById('btnPpRightFront'),
-  btnPpRightBack: document.getElementById('btnPpRightBack'),
-  btnPpSmoothRange: document.getElementById('btnPpSmoothRange'),
-  btnPpDropArms: document.getElementById('btnPpDropArms'),
-  btnPpStraightLegs: document.getElementById('btnPpStraightLegs'),
-  btnPpUndo: document.getElementById('btnPpUndo'),
-  ppFlagList: document.getElementById('ppFlagList'),
-  ppManualKind: document.getElementById('ppManualKind'),
-  ppManualNote: document.getElementById('ppManualNote'),
-  btnAddManualFlag: document.getElementById('btnAddManualFlag'),
-  btnClearManualFlags: document.getElementById('btnClearManualFlags'),
-  fusionPassBadge: document.getElementById('fusionPassBadge'),
-  chkDressBlendshape: document.getElementById('chkDressBlendshape'),
-  chkDressFk: document.getElementById('chkDressFk'),
-  chkDressExtreme: document.getElementById('chkDressExtreme'),
-  chkDressCage: document.getElementById('chkDressCage'),
-  chkDressFinalTest: document.getElementById('chkDressFinalTest'),
-  chkDressParams: document.getElementById('chkDressParams'),
-  dressColliderX: document.getElementById('dressColliderX'),
-  dressColliderY: document.getElementById('dressColliderY'),
-  dressColliderZ: document.getElementById('dressColliderZ'),
-  dressStiffness: document.getElementById('dressStiffness'),
-  dressStiffnessVal: document.getElementById('dressStiffnessVal'),
-  dressAcceptanceNote: document.getElementById('dressAcceptanceNote'),
-  btnDressFlagFrame: document.getElementById('btnDressFlagFrame'),
-  btnDressSaveAcceptance: document.getElementById('btnDressSaveAcceptance'),
-  dressAcceptanceStatus: document.getElementById('dressAcceptanceStatus'),
-  vrmPosePreset: document.getElementById('vrmPosePreset'),
-  btnApplyVrmPose: document.getElementById('btnApplyVrmPose'),
-  btnCaptureVrmViews: document.getElementById('btnCaptureVrmViews'),
-  vrmLimitHead: document.getElementById('vrmLimitHead'),
-  vrmLimitArm: document.getElementById('vrmLimitArm'),
-  vrmLimitKnee: document.getElementById('vrmLimitKnee'),
-  vrmPoseDefectNote: document.getElementById('vrmPoseDefectNote'),
-  vrmTestModel: document.getElementById('vrmTestModel'),
-  btnSaveVrmPoseLog: document.getElementById('btnSaveVrmPoseLog'),
-  btnExportVrmWeightNotes: document.getElementById('btnExportVrmWeightNotes'),
-  vrmPoseTestStatus: document.getElementById('vrmPoseTestStatus'),
-
-  btnKfPrev: document.getElementById('btnKfPrev'),
-  btnKfNext: document.getElementById('btnKfNext'),
-  kfScrubber: document.getElementById('kfScrubber'),
-  kfTimeLabel: document.getElementById('kfTimeLabel'),
-  kfJointSel: document.getElementById('kfJointSel'),
-  kfSlideX: document.getElementById('kfSlideX'),
-  kfSlideY: document.getElementById('kfSlideY'),
-  kfSlideZ: document.getElementById('kfSlideZ'),
-  kfValX: document.getElementById('kfValX'),
-  kfValY: document.getElementById('kfValY'),
-  kfValZ: document.getElementById('kfValZ'),
-  btnKfBlendRange: document.getElementById('btnKfBlendRange'),
-  btnKfCopyPose: document.getElementById('btnKfCopyPose'),
-  btnKfPastePose: document.getElementById('btnKfPastePose'),
-  btnKfNaturalAll: document.getElementById('btnKfNaturalAll'),
-  btnKfResetJoint: document.getElementById('btnKfResetJoint'),
-  chkGizmo3d: document.getElementById('chkGizmo3d'),
-  kfTimelineCanvas: document.getElementById('kfTimelineCanvas'),
-  btnKfFirst: document.getElementById('btnKfFirst'),
-  btnKfPrevKey: document.getElementById('btnKfPrevKey'),
-  btnKfPlayToggle: document.getElementById('btnKfPlayToggle'),
-  btnKfNextKey: document.getElementById('btnKfNextKey'),
-  btnKfLast: document.getElementById('btnKfLast'),
-  btnKfMarkKey: document.getElementById('btnKfMarkKey'),
-  btnToolSelect: document.getElementById('btnToolSelect'),
-  btnToolMove: document.getElementById('btnToolMove'),
-  btnToolRotate: document.getElementById('btnToolRotate'),
-  btnToolReset: document.getElementById('btnToolReset'),
-  btnToolUndo: document.getElementById('btnToolUndo'),
-  selSkirtPhysicsProfile: document.getElementById('selSkirtPhysicsProfile'),
-  btnExportSkirtPhysics: document.getElementById('btnExportSkirtPhysics'),
-  skirtPhysicsStatus: document.getElementById('skirtPhysicsStatus'),
-};
 
 const ctx = el.overlayCanvas.getContext('2d');
 const MAX_SLOTS = 4;
@@ -298,52 +153,7 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
 el.threeContainer.appendChild(renderer.domElement);
-function describeRenderGpu(gl) {
-  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
-  const raw = String(gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || '');
-
-  let name = raw;
-  const angle = raw.match(/^ANGLE \((.*)\)$/);
-  if (angle) {
-    const parts = angle[1].split(', ');
-    name = parts.length >= 2 ? parts[1] : parts[0];
-  }
-  name = name.replace(/\s*\(0x[0-9a-f]+\).*$/i, '').replace(/\s+(Direct3D|OpenGL|Vulkan|Metal).*$/i, '').trim() || 'không rõ';
-  const software = /swiftshader|llvmpipe|basic render|software/i.test(raw);
-  const intelIntegrated = /intel/i.test(raw) && !/\barc\b/i.test(raw);
-  const amdIntegrated = /radeon\(tm\) graphics|radeon graphics|vega \d+ graphics/i.test(raw);
-  return { raw, name, software, integrated: !software && (intelIntegrated || amdIntegrated) };
-}
-const RENDER_GPU = (() => {
-  try { return describeRenderGpu(renderer.getContext()); } catch { return null; }
-})();
-if (RENDER_GPU) {
-  const pixelRatio = RENDER_GPU.software
-    ? 1
-    : RENDER_GPU.integrated
-      ? Math.min(window.devicePixelRatio || 1, 1.25)
-      : Math.min(window.devicePixelRatio || 1, 1.5);
-  renderer.setPixelRatio(pixelRatio);
-  renderer.shadowMap.enabled = !RENDER_GPU.software;
-}
-if (RENDER_GPU && el.gpuBadge) {
-  const fixHint = 'Vào Windows Settings → System → Display → Graphics, thêm Chrome/Edge, chọn High performance, rồi tắt hẳn và mở lại trình duyệt.';
-  el.gpuBadge.textContent = `GPU 3D: ${RENDER_GPU.name}`;
-  el.gpuBadge.title = `Card đang vẽ khung 3D: ${RENDER_GPU.raw}`;
-  if (RENDER_GPU.software) {
-    el.gpuBadge.textContent += ' · phần mềm';
-    el.gpuBadge.classList.add('warn');
-    el.gpuBadge.title += '\nTrình duyệt đang vẽ 3D bằng CPU (rất chậm). Bật "Use graphics acceleration" trong cài đặt trình duyệt.';
-  } else if (RENDER_GPU.integrated) {
-    el.gpuBadge.textContent += ' · tích hợp';
-    el.gpuBadge.classList.add('warn');
-    el.gpuBadge.title += `\nKhung 3D đang chạy card tích hợp nên chậm. ${fixHint}\n(Quét AI chạy trên server, không bị ảnh hưởng.)`;
-  } else {
-    el.gpuBadge.classList.add('active');
-  }
-  console.info('[GPU] Khung 3D dang ve bang:', RENDER_GPU.raw);
-}
-
+const RENDER_GPU = configureRenderer(renderer, el, window.devicePixelRatio || 1);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.set(0, 1.15, 0);
 controls.enableDamping = true;
@@ -383,36 +193,14 @@ let grid = new THREE.GridHelper(20, 20, 0x3D3A34, 0x2A2824);
 grid.position.y = 0.004;
 scene.add(grid);
 
-let isDarkTheme = true;
-function applyStudioTheme(dark) {
-  isDarkTheme = Boolean(dark);
-  document.body.classList.toggle('dark', isDarkTheme);
-  if (el.btnThemeToggle) {
-    el.btnThemeToggle.textContent = isDarkTheme ? 'Tối' : 'Sáng';
-  }
-  if (!loadedSceneSet) {
-
-    scene.background = new THREE.Color(isDarkTheme ? 0x393939 : 0xD8D8D8);
-    floor.material.color = new THREE.Color(isDarkTheme ? 0x333333 : 0xCFCFCF);
-  }
-  scene.remove(grid);
-  grid = new THREE.GridHelper(
-    20,
-    20,
-    isDarkTheme ? 0x5A5A5A : 0xA8A8A8,
-    isDarkTheme ? 0x464646 : 0xBEBEBE
-  );
-  grid.position.y = 0.004;
-  scene.add(grid);
-  try { localStorage.setItem('mocap_theme', isDarkTheme ? 'dark' : 'light'); } catch {}
-}
-
-const savedTheme = (() => { try { return localStorage.getItem('mocap_theme'); } catch { return null; } })();
-applyStudioTheme(savedTheme !== 'light');
-if (el.btnThemeToggle) {
-  el.btnThemeToggle.addEventListener('click', () => applyStudioTheme(!isDarkTheme));
-}
-
+const studioTheme = initializeStudioTheme({
+  THREE,
+  el,
+  scene,
+  floor,
+  grid,
+  getLoadedSceneSet: () => loadedSceneSet,
+});
 
 const sceneSetGroup = new THREE.Group();
 scene.add(sceneSetGroup);
@@ -422,187 +210,14 @@ scene.add(sceneSetGroup);
 
 const boneOverlayMeshes = [];
 
-function makeRobloxLimb(w, h, d, color, offsetY = 0, radius = 0.045) {
-  const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.48, metalness: 0.02 });
-  const mesh = new THREE.Mesh(new RoundedBoxGeometry(w, h, d, 4, radius), mat);
-  mesh.position.y = offsetY;
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  return mesh;
-}
-
-function makeRobloxHeadMesh() {
-  const pts = [
-    new THREE.Vector2(0.0, 0.0),
-    new THREE.Vector2(0.18, 0.0),
-    new THREE.Vector2(0.24, 0.03),
-    new THREE.Vector2(0.265, 0.09),
-    new THREE.Vector2(0.265, 0.43),
-    new THREE.Vector2(0.24, 0.49),
-    new THREE.Vector2(0.18, 0.52),
-    new THREE.Vector2(0.0, 0.52),
-  ];
-  const geo = new THREE.LatheGeometry(pts, 32);
-  const fc = document.createElement('canvas');
-  fc.width = 512;
-  fc.height = 256;
-  const fctx = fc.getContext('2d');
-  fctx.fillStyle = '#EAEAEA';
-  fctx.fillRect(0, 0, fc.width, fc.height);
-  const cx = 256;
-  fctx.fillStyle = '#151515';
-  fctx.beginPath(); fctx.ellipse(cx - 19, 112, 5.5, 12, 0, 0, Math.PI * 2); fctx.fill();
-  fctx.beginPath(); fctx.ellipse(cx + 19, 112, 5.5, 12, 0, 0, Math.PI * 2); fctx.fill();
-  fctx.strokeStyle = '#151515'; fctx.lineWidth = 5; fctx.lineCap = 'round';
-  fctx.beginPath(); fctx.moveTo(cx - 20, 158); fctx.quadraticCurveTo(cx, 168, cx + 20, 158); fctx.stroke();
-
-  const tex = new THREE.CanvasTexture(fc);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: tex, roughness: 0.44 }));
-  mesh.rotation.y = Math.PI;
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  return mesh;
-}
-
-function addBoneVisual(parent, length, dirY = -1, color = 0x94A3B8) {
-  const g = new THREE.Group();
-  const h = Math.abs(length);
-  const r = Math.max(0.03, h * 0.13);
-  const cone1 = new THREE.ConeGeometry(r, h * 0.22, 4);
-  const cone2 = new THREE.ConeGeometry(r, h * 0.78, 4);
-  const bMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.52, depthTest: false });
-  const wMat = new THREE.MeshBasicMaterial({ color: 0x181816, wireframe: true, transparent: true, opacity: 0.72, depthTest: false });
-  const m1 = new THREE.Mesh(cone1, bMat), m1w = new THREE.Mesh(cone1, wMat);
-  const m2 = new THREE.Mesh(cone2, bMat), m2w = new THREE.Mesh(cone2, wMat);
-  if (dirY > 0) {
-    m1.rotation.x = Math.PI; m1.position.y = h * 0.11; m2.position.y = h * 0.22 + h * 0.39;
-  } else {
-    m1.position.y = -h * 0.11; m2.rotation.x = Math.PI; m2.position.y = -(h * 0.22 + h * 0.39);
-  }
-  m1w.position.copy(m1.position); m1w.rotation.copy(m1.rotation);
-  m2w.position.copy(m2.position); m2w.rotation.copy(m2.rotation);
-  const ball = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 8), new THREE.MeshBasicMaterial({ color: 0xFDFCF9, depthTest: false }));
-  for (const obj of [m1, m1w, m2, m2w, ball]) { obj.renderOrder = 10; g.add(obj); }
-  parent.add(g);
-  boneOverlayMeshes.push(g);
-}
-
-function createR15Actor(slotIndex) {
-  const placeholderMeshes = []; // Keep hidden; always render real MrXen0_R15RIG_v1.2.glb
-  const root = new THREE.Group();
-  root.position.set(0, 1.00, 0);
-  root.visible = slotIndex === 0;
-  scene.add(root);
-
-  const COL_SKIN = 0xEAEAEA;
-  const COL_SHIRT = ACTOR_SHIRT_HEX[slotIndex % ACTOR_SHIRT_HEX.length];
-  const COL_PANTS = 0x588CC4;
-
-  const lowerTorso = new THREE.Group();
-  const mLT = makeRobloxLimb(0.80, 0.24, 0.42, COL_SHIRT, 0.0, 0.04);
-  lowerTorso.add(mLT); placeholderMeshes.push(mLT); root.add(lowerTorso);
-
-  const upperTorso = new THREE.Group();
-  upperTorso.position.set(0, 0.13, 0);
-  const mUT = makeRobloxLimb(0.82, 0.62, 0.43, COL_SHIRT, 0.31, 0.048);
-  upperTorso.add(mUT); placeholderMeshes.push(mUT); addBoneVisual(upperTorso, 0.56, 1, 0xCBD5E1);
-  lowerTorso.add(upperTorso);
-
-  const head = new THREE.Group();
-  head.position.set(0, 0.63, 0);
-  const mHead = makeRobloxHeadMesh();
-  head.add(mHead); placeholderMeshes.push(mHead); addBoneVisual(head, 0.44, 1, 0xCBD5E1);
-  upperTorso.add(head);
-
-
-  const leftUpperArm = new THREE.Group();
-  leftUpperArm.position.set(0.42, 0.46, 0);
-  const mLUA = makeRobloxLimb(0.40, 0.42, 0.41, COL_SKIN, -0.20, 0.045);
-  leftUpperArm.add(mLUA); placeholderMeshes.push(mLUA); addBoneVisual(leftUpperArm, 0.40, -1, 0x60A5FA);
-  upperTorso.add(leftUpperArm);
-
-  const leftLowerArm = new THREE.Group();
-  leftLowerArm.position.set(0, -0.41, 0);
-  const mLLA = makeRobloxLimb(0.40, 0.32, 0.41, COL_SKIN, -0.16, 0.04);
-  const mLH = makeRobloxLimb(0.39, 0.14, 0.40, COL_SKIN, -0.39, 0.038);
-  leftLowerArm.add(mLLA, mLH); placeholderMeshes.push(mLLA, mLH); addBoneVisual(leftLowerArm, 0.42, -1, 0x60A5FA);
-  leftUpperArm.add(leftLowerArm);
-
-  const rightUpperArm = new THREE.Group();
-  rightUpperArm.position.set(-0.42, 0.46, 0);
-  const mRUA = makeRobloxLimb(0.40, 0.42, 0.41, COL_SKIN, -0.20, 0.045);
-  rightUpperArm.add(mRUA); placeholderMeshes.push(mRUA); addBoneVisual(rightUpperArm, 0.40, -1, 0xCBD5E1);
-  upperTorso.add(rightUpperArm);
-
-  const rightLowerArm = new THREE.Group();
-  rightLowerArm.position.set(0, -0.41, 0);
-  const mRLA = makeRobloxLimb(0.40, 0.32, 0.41, COL_SKIN, -0.16, 0.04);
-  const mRH = makeRobloxLimb(0.39, 0.14, 0.40, COL_SKIN, -0.39, 0.038);
-  rightLowerArm.add(mRLA, mRH); placeholderMeshes.push(mRLA, mRH); addBoneVisual(rightLowerArm, 0.42, -1, 0xCBD5E1);
-  rightUpperArm.add(rightLowerArm);
-
-  const leftUpperLeg = new THREE.Group();
-  leftUpperLeg.position.set(0.205, -0.12, 0);
-  const mLUL = makeRobloxLimb(0.40, 0.42, 0.41, COL_PANTS, -0.21, 0.042);
-  leftUpperLeg.add(mLUL); placeholderMeshes.push(mLUL); addBoneVisual(leftUpperLeg, 0.42, -1, 0xCBD5E1);
-  lowerTorso.add(leftUpperLeg);
-
-  const leftLowerLeg = new THREE.Group();
-  leftLowerLeg.position.set(0, -0.42, 0);
-  const mLLL = makeRobloxLimb(0.40, 0.32, 0.41, COL_PANTS, -0.16, 0.04);
-  const mLF = makeRobloxLimb(0.40, 0.14, 0.41, COL_PANTS, -0.39, 0.038);
-  leftLowerLeg.add(mLLL, mLF); placeholderMeshes.push(mLLL, mLF); addBoneVisual(leftLowerLeg, 0.42, -1, 0xCBD5E1);
-  leftUpperLeg.add(leftLowerLeg);
-
-  const rightUpperLeg = new THREE.Group();
-  rightUpperLeg.position.set(-0.205, -0.12, 0);
-  const mRUL = makeRobloxLimb(0.40, 0.42, 0.41, COL_PANTS, -0.21, 0.042);
-  rightUpperLeg.add(mRUL); placeholderMeshes.push(mRUL); addBoneVisual(rightUpperLeg, 0.42, -1, 0xCBD5E1);
-  lowerTorso.add(rightUpperLeg);
-
-  const rightLowerLeg = new THREE.Group();
-  rightLowerLeg.position.set(0, -0.42, 0);
-  const mRLL = makeRobloxLimb(0.40, 0.32, 0.41, COL_PANTS, -0.16, 0.04);
-  const mRF = makeRobloxLimb(0.40, 0.14, 0.41, COL_PANTS, -0.39, 0.038);
-  rightLowerLeg.add(mRLL, mRF); placeholderMeshes.push(mRLL, mRF); addBoneVisual(rightLowerLeg, 0.42, -1, 0xCBD5E1);
-  rightUpperLeg.add(rightLowerLeg);
-
-  return attachRigHierarchy19({
-    id: slotIndex,
-    baseRootY: 1.00,
-    lastHip2dX: 0.5,
-    active: slotIndex === 0,
-    customNodes: [],
-    rig: {
-      root, lowerTorso, upperTorso, head,
-      leftUpperArm, leftLowerArm, rightUpperArm, rightLowerArm,
-      leftUpperLeg, leftLowerLeg, rightUpperLeg, rightLowerLeg,
-      placeholderMeshes: (placeholderMeshes.forEach((m) => { m.visible = false; }), placeholderMeshes),
-    },
-    quats: {
-      lowerTorso: new THREE.Quaternion(),
-      upperTorso: new THREE.Quaternion(),
-      head: new THREE.Quaternion(),
-      leftUpperArm: new THREE.Quaternion(),
-      leftLowerArm: new THREE.Quaternion(),
-      rightUpperArm: new THREE.Quaternion(),
-      rightLowerArm: new THREE.Quaternion(),
-      leftUpperLeg: new THREE.Quaternion(),
-      leftLowerLeg: new THREE.Quaternion(),
-      rightUpperLeg: new THREE.Quaternion(),
-      rightLowerLeg: new THREE.Quaternion(),
-    },
-    pose: {
-      rootPos: [0, 0, 0],
-      lowerTorso: [0, 0, 0], upperTorso: [0, 0, 0], head: [0, 0, 0],
-      leftUpperArm: [0, 0, 0], leftLowerArm: [0, 0, 0],
-      rightUpperArm: [0, 0, 0], rightLowerArm: [0, 0, 0],
-      leftUpperLeg: [0, 0, 0], leftLowerLeg: [0, 0, 0],
-      rightUpperLeg: [0, 0, 0], rightLowerLeg: [0, 0, 0],
-    },
-  }, THREE);
-}
+const createR15Actor = createActorFactory({
+  THREE,
+  RoundedBoxGeometry,
+  attachRigHierarchy19,
+  scene,
+  boneOverlayMeshes,
+  actorShirtHex: ACTOR_SHIRT_HEX,
+});
 
 const actors = Array.from({ length: MAX_SLOTS }, (_, i) => createR15Actor(i));
 
@@ -800,8 +415,8 @@ function sampleSceneMoodFromVideo(nowSec) {
     const topCol = avgBand(0, 5);
     const botCol = avgBand(13, 18);
 
-    moodColors.sky.setHex(isDarkTheme ? 0x1A1917 : 0xF5F2EB).lerp(topCol, isDarkTheme ? 0.25 : 0.42);
-    moodColors.floor.setHex(isDarkTheme ? 0x22201D : 0xEDE8DF).lerp(botCol, isDarkTheme ? 0.22 : 0.38);
+    moodColors.sky.setHex(studioTheme.isDarkTheme ? 0x1A1917 : 0xF5F2EB).lerp(topCol, studioTheme.isDarkTheme ? 0.25 : 0.42);
+    moodColors.floor.setHex(studioTheme.isDarkTheme ? 0x22201D : 0xEDE8DF).lerp(botCol, studioTheme.isDarkTheme ? 0.22 : 0.38);
     moodColors.keyLight.setHex(0xFFF7EB).lerp(topCol, 0.28);
     scene.background.lerp(moodColors.sky, 0.25);
     floor.material.color.lerp(moodColors.floor, 0.25);
@@ -1170,223 +785,39 @@ function drawMultiOverlay(solvedMeta) {
 
 
 
-function renderSceneSet(setData) {
-  while (sceneSetGroup.children.length) {
-    sceneSetGroup.remove(sceneSetGroup.children[0]);
-  }
-  loadedSceneSet = setData || null;
-  if (!setData) return;
+initSceneSet({
+  THREE,
+  RoundedBoxGeometry,
+  scene,
+  sceneSetGroup,
+  floor,
+  keyLight,
+  el,
+  setLoadedSceneSet: (set) => { loadedSceneSet = set; },
+});
 
-  if (setData.world) {
-    if (setData.world.skyColor) scene.background = new THREE.Color(setData.world.skyColor);
-    if (setData.world.floorColor) floor.material.color = new THREE.Color(setData.world.floorColor);
-    if (setData.world.keyLightColor) keyLight.color = new THREE.Color(setData.world.keyLightColor);
-    if (setData.world.fogColor && setData.world.fogDensity) {
-      scene.fog = new THREE.FogExp2(setData.world.fogColor, setData.world.fogDensity);
-    } else {
-      scene.fog = null;
-    }
-  }
-
-  for (const prop of setData.props || []) {
-    const pos = prop.pos || [0, 0.5, -2];
-    const sz = prop.size || [1, 1, 1];
-    if (prop.type === 'point_light') {
-      const pl = new THREE.PointLight(prop.color || '#FFF3D6', prop.energy || 2.5, prop.distance || 10);
-      pl.position.set(pos[0], pos[1], pos[2]);
-      sceneSetGroup.add(pl);
-      continue;
-    }
-    let geo;
-    if (prop.type === 'cylinder') geo = new THREE.CylinderGeometry(sz[0] * 0.5, sz[0] * 0.5, sz[1], 24);
-    else if (prop.type === 'sphere') geo = new THREE.SphereGeometry(sz[0] * 0.5, 20, 20);
-    else geo = new RoundedBoxGeometry(sz[0], sz[1], sz[2], 3, Math.min(0.06, Math.min(...sz) * 0.12));
-
-    const mat = new THREE.MeshStandardMaterial({
-      color: prop.color || '#D6D1C4',
-      roughness: prop.roughness ?? 0.65,
-      metalness: prop.metalness ?? 0.05,
-    });
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set(pos[0], pos[1], pos[2]);
-    if (prop.rotY) mesh.rotation.y = (prop.rotY * Math.PI) / 180;
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    sceneSetGroup.add(mesh);
-  }
-}
-
-async function loadSceneSetFromServer(notify = false) {
-  try {
-    const res = await fetch('/api/scene_set');
-    const out = await res.json();
-    if (out.ok && out.scene_set) {
-      renderSceneSet(out.scene_set);
-      if (notify) {
-        el.logLine.textContent = `Đã nạp Bối Cảnh 3D "${out.scene_set.name || 'AI Scene'}" (${(out.scene_set.props || []).length} vật thể 3D)!`;
-      }
-    } else if (notify) {
-      el.logLine.textContent = 'Chưa có scene_set.json. Hãy quét video rồi nhắn AI "dựng bối cảnh 3D từ log"!';
-    }
-  } catch (err) {
-    console.warn('Scene set load err:', err);
-  }
-}
-loadSceneSetFromServer(false);
-el.btnReloadSceneSet.addEventListener('click', () => loadSceneSetFromServer(true));
-
-
-
-
-function loadImgPromise(src) {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = src;
-  });
-}
-
-const snapshotSideCam = new THREE.PerspectiveCamera(36, 16 / 9, 0.1, 100);
-async function captureSideBySideSnapshot(tSec, previewUrl = null, solvedMeta = null, includeSideView = false) {
-  const c = document.createElement('canvas');
-  c.width = includeSideView ? 1440 : 960;
-  c.height = includeSideView ? 540 : 270;
-  const g = c.getContext('2d');
-  g.fillStyle = '#181816';
-  g.fillRect(0, 0, c.width, c.height);
-  try {
-    let mediaEl = null;
-    let mw = 480, mh = 270;
-    if (previewUrl) {
-      mediaEl = await loadImgPromise(previewUrl);
-      if (mediaEl) { mw = mediaEl.naturalWidth || 480; mh = mediaEl.naturalHeight || 270; }
-    } else if (currentMediaKind === 'video' && currentMediaFile && el.refVideo.readyState >= 2) {
-      if (Math.abs(el.refVideo.currentTime - tSec) > 0.03 && Number.isFinite(el.refVideo.duration)) {
-        await new Promise((resolve) => {
-          let done = false;
-          const finish = () => { if (!done) { done = true; el.refVideo.removeEventListener('seeked', finish); resolve(); } };
-          el.refVideo.addEventListener('seeked', finish, { once: true });
-          el.refVideo.currentTime = Math.min(el.refVideo.duration, Math.max(0, tSec));
-          setTimeout(finish, 180);
-        });
-      }
-      mediaEl = el.refVideo;
-      mw = el.refVideo.videoWidth || 480; mh = el.refVideo.videoHeight || 270;
-    } else if (el.refImage.naturalWidth > 0) {
-      mediaEl = el.refImage;
-      mw = el.refImage.naturalWidth; mh = el.refImage.naturalHeight;
-    }
-    if (mediaEl) {
-      const sc = Math.min(480 / mw, 270 / mh);
-      const dw = mw * sc, dh = mh * sc;
-      const dx = (480 - dw) * 0.5, dy = (270 - dh) * 0.5;
-      g.drawImage(mediaEl, dx, dy, dw, dh);
-      if (solvedMeta) {
-        for (const m of solvedMeta) {
-          if (!m.lm2d) continue;
-          const col = ACTOR_COLORS[m.slot % ACTOR_COLORS.length];
-          g.strokeStyle = col; g.lineWidth = 1.6;
-          for (const [a, b] of BONE_PAIRS) {
-            const pa = m.lm2d[a], pb = m.lm2d[b];
-            if ((pa.visibility ?? 0) > 0.34 && (pb.visibility ?? 0) > 0.34) {
-              g.beginPath(); g.moveTo(dx + pa.x * dw, dy + pa.y * dh); g.lineTo(dx + pb.x * dw, dy + pb.y * dh); g.stroke();
-            }
-          }
-        }
-      } else {
-        g.drawImage(el.overlayCanvas, 0, 0, 480, 270);
-      }
-    }
-    scene.updateMatrixWorld(true);
-    renderer.render(scene, camera);
-    g.drawImage(renderer.domElement, 480, 0, 480, 270);
-    if (includeSideView) {
-      let cx = 0, cy = 0, cz = 0, cnt = 0;
-      const xs = [], zs = [];
-      for (let s = 0; s < MAX_SLOTS; s++) {
-        if (!actors[s].active) continue;
-        const p = actors[s].rig.root.position;
-        cx += p.x; cy += p.y; cz += p.z; cnt++;
-        xs.push(p.x); zs.push(p.z);
-      }
-      if (cnt > 0) { cx /= cnt; cy /= cnt; cz /= cnt; }
-      const spanX = xs.length > 1 ? (Math.max(...xs) - Math.min(...xs)) : 0;
-      const spanZ = zs.length > 1 ? (Math.max(...zs) - Math.min(...zs)) : 0;
-      const spanMax = Math.max(spanX, spanZ);
-      const distSide = Math.max(4.8, 4.2 + spanZ * 1.9);
-      const distTop = Math.max(5.2, 4.4 + spanMax * 1.6);
-      const distLow = Math.max(4.4, 3.8 + spanX * 1.5);
-      const renderView = (pos, look, dx, dy, label) => {
-        snapshotSideCam.position.set(pos[0], pos[1], pos[2]);
-        snapshotSideCam.lookAt(look[0], look[1], look[2]);
-        snapshotSideCam.updateProjectionMatrix();
-        renderer.render(scene, snapshotSideCam);
-        g.drawImage(renderer.domElement, dx, dy, 480, 270);
-        g.fillStyle = 'rgba(24,24,22,0.84)';
-        g.fillRect(dx + 8, dy + 8, Math.max(128, label.length * 7.8 + 14), 22);
-        g.fillStyle = '#FDFCF9';
-        g.font = '12px monospace';
-        g.fillText(label, dx + 14, dy + 23);
-      };
-
-      renderView([cx + distSide, cy + 1.35, cz], [cx, cy + 1.05, cz], 960, 0, '3D Ben phai (+X)');
-
-      renderView([cx - distSide, cy + 1.35, cz], [cx, cy + 1.05, cz], 0, 270, '3D Ben trai (-X)');
-      renderView([cx, cy + distTop, cz + 0.12], [cx, cy + 1.0, cz], 480, 270, '3D Tu tren (+Y)');
-      renderView([cx, cy + 0.22, cz + distLow], [cx, cy + 1.35, cz], 960, 270, '3D Goc thap (duoi)');
-      renderer.render(scene, camera);
-      g.fillStyle = 'rgba(24,24,22,0.84)';
-      g.fillRect(488, 8, 128, 22);
-      g.fillStyle = '#FDFCF9';
-      g.font = '12px monospace';
-      g.fillText('3D Chinh dien', 494, 23);
-    }
-    g.fillStyle = 'rgba(24,24,22,0.82)';
-    g.fillRect(8, 8, 360, 24);
-    g.fillStyle = '#FDFCF9';
-    g.font = '12px monospace';
-    g.fillText(`t=${tSec.toFixed(2)}s | ${el.selEngine.value.toUpperCase()} | ${smoothedCam.shotType}`, 14, 24);
-  } catch {}
-  return { t: Number(tSec.toFixed(2)), image_b64: c.toDataURL('image/png') };
-}
-
-async function uploadDiagnosticLog(manual = false) {
-  if (manual && diagSnapshots.length === 0 && lastRawResult) {
-    diagSnapshots.push(await captureSideBySideSnapshot(el.refVideo.currentTime || 0));
-    diagSampleFrames.push(lastRawResult);
-  }
-  try {
-    const res = await fetch('/api/save_diagnostic_log', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        scene: currentVideoName,
-        engine: engineRunLabel(lastEngineRun || { engine: el.selEngine.value }),
-        video_size: [el.refVideo.videoWidth || el.refImage.naturalWidth || 0, el.refVideo.videoHeight || el.refImage.naturalHeight || 0],
-        total_frames: capturedFrames.length,
-        max_actors: maxDetectedActors,
-        settings: {
-          smooth: parseFloat(el.smoothRange.value),
-          scanFps: parseInt(el.selScanFps.value, 10) || 20,
-          trimStart: parseFloat(el.trimStart.value) || 0,
-          trimEnd: parseFloat(el.trimEnd.value) || 0,
-          autoCam: el.chkAutoCam.checked,
-          autoMood: el.chkAutoMood.checked,
-          snappy: el.chkSnappy.checked,
-          shorts: el.chkShorts.checked,
-        },
-        anomalies: diagAnomalies.slice(0, 30),
-        sample_frames: diagSampleFrames.slice(0, 20),
-        snapshots: diagSnapshots.slice(0, 5),
-      }),
-    });
-    const out = await res.json();
-    if (out.ok) {
-      el.logLine.textContent = `Đã lưu Log (${out.snapshots} ảnh so sánh + JSON) vào workspace_data/! Nhắn AI "đọc log sửa chuẩn & dựng bối cảnh 3D".`;
-    }
-  } catch {}
-}
+const { captureSideBySideSnapshot, uploadDiagnosticLog } = createDiagnostics({
+  el,
+  renderer,
+  camera,
+  scene,
+  actorColors: ACTOR_COLORS,
+  bonePairs: BONE_PAIRS,
+  maxSlots: MAX_SLOTS,
+  smoothedCam,
+  engineRunLabel,
+  getActors: () => actors,
+  getCurrentMediaKind: () => currentMediaKind,
+  getCurrentMediaFile: () => currentMediaFile,
+  getCurrentVideoName: () => currentVideoName,
+  getLastEngineRun: () => lastEngineRun,
+  getCapturedFrames: () => capturedFrames,
+  getMaxDetectedActors: () => maxDetectedActors,
+  getLastRawResult: () => lastRawResult,
+  getDiagSnapshots: () => diagSnapshots,
+  getDiagSampleFrames: () => diagSampleFrames,
+  getDiagAnomalies: () => diagAnomalies,
+});
 
 function buildCompactPayload() {
   return buildMocapV2Payload(capturedFrames, {
@@ -1413,46 +844,6 @@ async function syncToRobloxBridge() {
 
 const tmpQ = new THREE.Quaternion();
 let lastKfEditorSyncIdx = -1;
-
-function findFrameAtOrBefore(frames, tSec) {
-  let low = 0;
-  let high = frames.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    if (Number(frames[mid]?.t ?? 0) <= tSec) low = mid + 1;
-    else high = mid;
-  }
-  return Math.max(0, low - 1);
-}
-
-function blendFingerPoses(pose0, pose1, amount) {
-  if (!pose0) return pose1 || null;
-  if (!pose1) return pose0;
-  const blended = {};
-  for (const side of ['left', 'right']) {
-    const side0 = pose0[side];
-    const side1 = pose1[side];
-    if (!side0) {
-      blended[side] = side1 || null;
-      continue;
-    }
-    if (!side1) {
-      blended[side] = side0;
-      continue;
-    }
-    blended[side] = {};
-    for (const digit of Object.keys(side0)) {
-      const joints0 = side0[digit] || [];
-      const joints1 = side1[digit] || [];
-      blended[side][digit] = joints0.map((value, index) => (
-        Number.isFinite(value) && Number.isFinite(joints1[index])
-          ? lerp(value, joints1[index], amount)
-          : value
-      ));
-    }
-  }
-  return blended;
-}
 
 function renderInterpolatedRtmFrame(tSec) {
   const n = rtmPlaybackSeq.length;
@@ -3038,9 +2429,6 @@ function showPpNotice(kind, text) {
   }
   if (el.logLine) el.logLine.textContent = String(text || '').split('\n')[0];
 }
-function ppFixRelPath(name) {
-  return name ? `workspace_data/03_postprocess/${name}` : 'workspace_data/03_postprocess/';
-}
 async function applyPostProcessAction(actionType, actorIdxOverride = null, tStartOverride = null, tEndOverride = null) {
   if (capturedFrames.length === 0) return { ok: false, frames: 0, why: 'Chưa có khung hình mocap.' };
   if (tStartOverride !== null && el.ppStartT) el.ppStartT.value = Number(tStartOverride).toFixed(2);
@@ -3498,216 +2886,28 @@ el.btnDressSaveAcceptance?.addEventListener('click', async () => {
 
 loadDressAcceptanceRecord();
 
-const VRM_POSE_TEST_KEY = 'mocap_vrm_pose_test_v1';
-
-function clampPoseNumber(input, fallback, min, max) {
-  const n = Number(input?.value);
-  return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
-}
-
-function applyVrmPoseLimitOverrides() {
-  const headLimit = clampPoseNumber(el.vrmLimitHead, 35, 5, 55);
-  const armLimit = clampPoseNumber(el.vrmLimitArm, 100, 5, 110);
-  const kneeLimit = clampPoseNumber(el.vrmLimitKnee, 140, 5, 140);
-  const halfHead = axis => Object.freeze([-axis, axis]);
-  const overrides = {
-    neck: { x: halfHead(headLimit), y: halfHead(55), z: halfHead(headLimit) },
-    head: { x: halfHead(headLimit), y: halfHead(headLimit), z: halfHead(headLimit) },
-  };
-  for (const bone of ['leftUpperArm', 'rightUpperArm', 'leftLowerArm', 'rightLowerArm', 'leftHand', 'rightHand']) {
-    overrides[bone] = {
-      x: halfHead(bone.includes('LowerArm') ? armLimit : armLimit),
-      y: halfHead(45),
-      z: halfHead(armLimit),
-    };
-  }
-  for (const bone of ['leftLowerLeg', 'rightLowerLeg']) {
-    overrides[bone] = { x: halfHead(kneeLimit), y: halfHead(20), z: halfHead(20) };
-  }
-  for (const actor of actors) actor.vrmPoseLimitOverrides = overrides;
-  markSceneDirty();
-}
-
-for (const input of [el.vrmLimitHead, el.vrmLimitArm, el.vrmLimitKnee]) {
-  input?.addEventListener('change', applyVrmPoseLimitOverrides);
-}
-applyVrmPoseLimitOverrides();
-
-function quatFromEuler(xDeg, yDeg = 0, zDeg = 0) {
-  return new THREE.Quaternion().setFromEuler(
-    new THREE.Euler(
-      THREE.MathUtils.degToRad(xDeg),
-      THREE.MathUtils.degToRad(yDeg),
-      THREE.MathUtils.degToRad(zDeg),
-      'XYZ'
-    )
-  ).normalize();
-}
-
-function applyVrmPosePreset(presetName) {
-  if (capturedFrames.length === 0) {
-    showPpNotice('warn', 'Bộ pose VRM: chưa có khung mocap.\nHãy quét hoặc nhập mocap trước.');
-    return false;
-  }
-  pushPpUndoSnapshot();
-  const idx = kfCurrentIdx >= 0 ? kfCurrentIdx : findNearestFrameIndex(capturedFrames, timelinePlayheadSec);
-  const frame = capturedFrames[Math.max(0, Math.min(capturedFrames.length - 1, idx))];
-  const actorId = Number(el.ppActorSel?.value || 0);
-  const liveActor = actors[actorId];
-  const frameActor = (frame?.actors || []).find((a) => a.id === actorId);
-  if (!liveActor || !frameActor) {
-    showPpNotice('warn', 'Bộ pose VRM: không tìm thấy nhân vật đã chọn.');
-    return false;
-  }
-
-  const jointRotations = {
-    lowerTorso: quatFromEuler(0),
-    midTorso: quatFromEuler(0),
-    upperTorso: quatFromEuler(0),
-    neck: quatFromEuler(-12),
-    head: quatFromEuler(-3),
-    leftUpperArm: quatFromEuler(-8, 0, 8),
-    leftLowerArm: quatFromEuler(-12, 0, 0),
-    rightUpperArm: quatFromEuler(-8, 0, -8),
-    rightLowerArm: quatFromEuler(-12, 0, 0),
-    leftUpperLeg: quatFromEuler(0),
-    leftLowerLeg: quatFromEuler(0),
-    rightUpperLeg: quatFromEuler(0),
-    rightLowerLeg: quatFromEuler(0),
-  };
-
-  if (presetName === 'lean') {
-    jointRotations.upperTorso = quatFromEuler(-10, 0, 8);
-    jointRotations.neck = quatFromEuler(-8, 0, -4);
-  } else if (presetName === 'weight') {
-    jointRotations.lowerTorso = quatFromEuler(0, 0, -6);
-    jointRotations.leftUpperLeg = quatFromEuler(-12);
-    jointRotations.rightUpperLeg = quatFromEuler(8);
-  } else if (presetName === 'elbow') {
-    jointRotations.leftLowerArm = quatFromEuler(-28);
-    jointRotations.rightLowerArm = quatFromEuler(-28);
-    jointRotations.leftUpperArm = quatFromEuler(-8, 0, 10);
-    jointRotations.rightUpperArm = quatFromEuler(-8, 0, -10);
-  } else if (presetName === 'head') {
-    jointRotations.neck = quatFromEuler(-15, 0, 8);
-    jointRotations.head = quatFromEuler(-10, 18, 0);
-  } else {
-    jointRotations.neck = quatFromEuler(-10);
-  }
-
-  for (const [key, q] of Object.entries(jointRotations)) {
-    if (liveActor.quats?.[key]) liveActor.quats[key].copy(q);
-    if (frameActor.quats?.[key]) syncActorJointFromQuat(frame, frameActor, key, q);
-  }
-  liveActor.vrmPoseReset = false;
-  syncVrmRetarget(liveActor);
-  refreshPlaybackAfterPostProcess(frame.t);
-  syncKfEditorFromFrame(idx);
-  auditKeyframes();
-  markSceneDirty();
-  const labels = { stand: 'Đứng thẳng', lean: 'Nghiêng người', weight: 'Dồn trọng lượng', elbow: 'Gập khuỷu nhẹ', head: 'Nghiêng đầu' };
-  if (el.vrmPoseTestStatus) el.vrmPoseTestStatus.textContent = `Đang thử pose: ${labels[presetName] || presetName} tại frame ${idx + 1}.`;
-  return true;
-}
-
-el.btnApplyVrmPose?.addEventListener('click', () => {
-  applyVrmPosePreset(el.vrmPosePreset?.value || 'stand');
-});
-
-function downloadDataUrl(filename, dataUrl) {
-  const a = document.createElement('a');
-  a.href = dataUrl;
-  a.download = filename;
-  a.click();
-}
-
-el.btnCaptureVrmViews?.addEventListener('click', async () => {
-  if (!actors.some((a) => a.isVrmAsset)) {
-    showPpNotice('warn', 'Chụp pose VRM: chưa nạp model VRM.');
-    return;
-  }
-  const preset = el.vrmPosePreset?.value || 'stand';
-  const oldAutoCam = el.chkAutoCam?.checked;
-  if (el.chkAutoCam) el.chkAutoCam.checked = false;
-  const views = [
-    ['front', new THREE.Vector3(0, 1.55, 4.4)],
-    ['side', new THREE.Vector3(4.4, 1.55, 0)],
-    ['back', new THREE.Vector3(0, 1.55, -4.4)],
-  ];
-  for (const [name, position] of views) {
-    camera.position.copy(position);
-    controls.target.set(0, 1.05, 0);
-    controls.update();
-    for (const actor of actors) syncVrmRetarget(actor);
-    renderer.render(scene, camera);
-    await new Promise((resolve) => requestAnimationFrame(resolve));
-    downloadDataUrl(`${currentVideoName}_${preset}_${name}.png`, renderer.domElement.toDataURL('image/png'));
-  }
-  if (el.chkAutoCam) el.chkAutoCam.checked = Boolean(oldAutoCam);
-  if (el.vrmPoseTestStatus) el.vrmPoseTestStatus.textContent = `Đã chụp 3 góc: trước/ngang/sau cho pose "${preset}".`;
-});
-
-function collectVrmPoseTestRecord() {
-  const record = {
-    type: 'vrm_pose_test',
-    version: 1,
-    scene: currentVideoName,
-    preset: el.vrmPosePreset?.value || 'stand',
-    frame_count: capturedFrames.length,
-    limits_deg: {
-      head: clampPoseNumber(el.vrmLimitHead, 35, 5, 55),
-      arm: clampPoseNumber(el.vrmLimitArm, 100, 5, 110),
-      knee: clampPoseNumber(el.vrmLimitKnee, 140, 5, 140),
-    },
-    defect_note: el.vrmPoseDefectNote?.value?.trim() || '',
-    secondary_vrm_model: el.vrmTestModel?.value?.trim() || '',
-    weight_blender_note: el.vrmPoseDefectNote?.value?.trim()
-      ? 'Chuyển weight từ cơ thể sang áo, làm mượt ở vùng khuỷu và kiểm tra lại normalized pose.'
-      : 'Chưa ghi lỗi méo; tiếp tục kiểm tra weight ở khuỷu nếu cần.',
-    bone_limits_shared_test_pass: Boolean(el.vrmTestModel?.value?.trim()),
-    updated_at: new Date().toISOString(),
-  };
-  return record;
-}
-
-el.btnSaveVrmPoseLog?.addEventListener('click', async () => {
-  const record = collectVrmPoseTestRecord();
-  record.package_name = `${currentVideoName}_vrm_pose_test`;
-  try {
-    localStorage.setItem(VRM_POSE_TEST_KEY, JSON.stringify(record));
-  } catch {}
-  downloadText(`${record.package_name}.json`, JSON.stringify(record, null, 2));
-  try {
-    const res = await fetch('/api/save_vrm_pose_test', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(record),
-    });
-    const out = await res.json();
-    if (el.vrmPoseTestStatus) {
-      el.vrmPoseTestStatus.textContent = out.ok
-        ? `Đã lưu nhật ký pose 3.1-3.6: ${out.path}`
-        : `Đã tải JSON; server chưa lưu: ${out.error || 'lỗi không rõ'}`;
-    }
-  } catch (err) {
-    if (el.vrmPoseTestStatus) el.vrmPoseTestStatus.textContent = `Đã tải JSON; server chưa lưu: ${err?.message || err}`;
-  }
-});
-
-el.btnExportVrmWeightNotes?.addEventListener('click', () => {
-  const record = collectVrmPoseTestRecord();
-  const note = [
-    '# VRM weight repair note (Blender)',
-    `Scene: ${record.scene}`,
-    `Pose: ${record.preset}`,
-    `Defect: ${record.defect_note || 'Chưa ghi'}`,
-    'Action:',
-    '1. Chuyển weight từ cơ thể sang phần áo ở vùng méo.',
-    '2. Làm mượt weight dọc khuỷu/vai và kiểm tra normalized pose.',
-    '3. Không copy strict weight; giữ blend ảnh hưởng tự nhiên.',
-    `Limit head/arm/knee: ${record.limits_deg.head}/${record.limits_deg.arm}/${record.limits_deg.knee} deg`,
-  ].join('\n');
-  downloadText(`${currentVideoName}_vrm_weight_notes.txt`, note);
+initVrmPoseTestUi({
+  THREE,
+  el,
+  getActors: () => actors,
+  getCapturedFrames: () => capturedFrames,
+  getCurrentVideoName: () => currentVideoName,
+  getCurrentFrameIndex: () => kfCurrentIdx,
+  getPlayheadSec: () => timelinePlayheadSec,
+  camera,
+  controls,
+  renderer,
+  scene,
+  syncVrmRetarget,
+  syncActorJointFromQuat,
+  refreshPlaybackAfterPostProcess,
+  syncKfEditorFromFrame,
+  auditKeyframes,
+  markSceneDirty,
+  showPpNotice,
+  pushPpUndoSnapshot,
+  findNearestFrameIndex,
+  downloadText,
 });
 
 el.btnPpUseNow?.addEventListener('click', () => {
@@ -3856,143 +3056,15 @@ el.btnExportPostPkg?.addEventListener('click', async () => {
     }
   }
 });
-function fillFixSelect(files, preferred) {
-  if (!el.ppFixSelect) return;
-  const prev = preferred || el.ppFixSelect.value;
-  el.ppFixSelect.innerHTML = '';
-  if (!files.length) {
-    el.ppFixSelect.innerHTML = '<option value="">(Chưa có bản sửa)</option>';
-    const cap = document.getElementById('ppFixCaption');
-    if (cap) cap.textContent = 'Chưa có file. Đặt fixes.json trong workspace_data/03_postprocess/<tên gói>/fixes.json rồi tải lại danh sách.';
-    return;
-  }
-  for (const item of files) {
-    const name = typeof item === 'string' ? item : item.name;
-    const count = typeof item === 'object' && item ? item.count : null;
-    const summary = typeof item === 'object' && item ? (item.summary || '') : '';
-    const opt = document.createElement('option');
-    opt.value = name;
-    const short = String(name).replace(/\/fixes\.json$/, '').replace(/_fixes\.json$/, '');
-    opt.textContent = count == null ? name : `${short} · ${count} sửa`;
-    opt.title = summary ? `${ppFixRelPath(name)}\n${summary}` : ppFixRelPath(name);
-    opt.dataset.summary = summary;
-    opt.dataset.count = count == null ? '' : String(count);
-    el.ppFixSelect.appendChild(opt);
-  }
-  if (prev && [...el.ppFixSelect.options].some((o) => o.value === prev)) el.ppFixSelect.value = prev;
-  announceSelectedFix(false);
-}
-function announceSelectedFix(fromUser) {
-  const cap = document.getElementById('ppFixCaption');
-  const name = el.ppFixSelect?.value || '';
-  if (!name) {
-    if (cap) cap.textContent = 'Chưa chọn file. Bản sửa nằm trong workspace_data/03_postprocess/<tên gói>/fixes.json';
-    return;
-  }
-  const opt = el.ppFixSelect.selectedOptions?.[0];
-  const count = opt?.dataset.count;
-  const summary = opt?.dataset.summary || '';
-  const rel = ppFixRelPath(name);
-  const countText = count === '' || count == null ? 'chưa rõ số mục' : `${count} mục sửa`;
-  if (cap) cap.textContent = `Đang chọn: ${rel} — ${countText}. Chưa áp cho đến khi bấm Nạp sửa AI.`;
-  if (fromUser) {
-    showPpNotice('info', `Đã chọn file "${name}" (${countText}). Chưa áp vào cảnh.\nĐường dẫn: ${rel}${summary ? `\nNội dung file: ${summary}` : ''}\nBấm "Nạp sửa AI" nếu muốn áp các sửa này.`);
-  }
-}
-async function refreshAiFixList() {
-  if (!el.ppFixSelect) return;
-  try {
-    const res = await fetch('/api/postprocess_fixes');
-    const out = await res.json();
-    let files = Array.isArray(out.files) ? out.files : [];
-    const alreadyDetailed = files[0] && typeof files[0] === 'object' && 'count' in files[0];
-    if (!alreadyDetailed && files.length) {
-      const names = files.map((f) => (typeof f === 'string' ? f : f.name)).filter(Boolean);
-      files = await Promise.all(names.map(async (name) => {
-        try {
-          const r = await fetch(`/api/postprocess_fixes?file=${encodeURIComponent(name)}`);
-          const j = await r.json();
-          const list = Array.isArray(j.fixes?.fixes) ? j.fixes.fixes : [];
-          return { name: j.file || name, count: list.length, summary: j.fixes?.summary || '' };
-        } catch {
-          return { name, count: null, summary: 'Không đọc được file' };
-        }
-      }));
-    }
-    fillFixSelect(files);
-  } catch {
-    showPpNotice('err', 'Không tải được danh sách bản sửa.\nServer studio có thể đã tắt. Mở lại START_STUDIO.bat rồi tải lại trang.');
-  }
-}
-el.ppFixSelect?.addEventListener('change', () => announceSelectedFix(true));
-refreshAiFixList();
-el.btnApplyAiFixes?.addEventListener('click', async () => {
-  const btn = el.btnApplyAiFixes;
-  const oldLabel = btn ? btn.textContent : '';
-  const chosen = el.ppFixSelect?.value || '';
-  if (!chosen) {
-    showPpNotice('warn', 'Nạp sửa AI: chưa làm được.\nChưa chọn file. Mở danh sách, chọn một bản sửa, rồi bấm Nạp sửa AI.');
-    return;
-  }
-  if (capturedFrames.length === 0) {
-    showPpNotice('warn', `Nạp sửa AI: chưa làm được.\nĐã chọn "${chosen}" nhưng chưa có khung hình mocap để áp. Hãy quét video trước.`);
-    return;
-  }
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = 'Đang nạp…';
-  }
-  showPpNotice('busy', `Đang nạp "${chosen}".\nChưa xong — đợi dòng này liệt kê từng mục đã áp.`);
-  try {
-    const url = `/api/postprocess_fixes?file=${encodeURIComponent(chosen)}`;
-    const res = await fetch(url);
-    const out = await res.json();
-    if (!out.ok || !out.fixes || !Array.isArray(out.fixes.fixes) || out.fixes.fixes.length === 0) {
-      showPpNotice('warn', `Nạp sửa AI: không áp được "${chosen}".\nFile không có mục sửa, hoặc server không đọc được.\nĐường dẫn kỳ vọng: ${ppFixRelPath(chosen)}`);
-      return;
-    }
-    const lines = [];
-    let applied = 0;
-    let missed = 0;
-    ppBatchApplying = true;
-    try {
-      for (const fx of out.fixes.fixes) {
-        const result = await applyPostProcessAction(fx.action, fx.actor ?? 0, fx.tStart ?? 0, fx.tEnd ?? 0);
-        const who = `A${(fx.actor ?? 0) + 1}`;
-        const span = `${Number(fx.tStart ?? 0).toFixed(1)}–${Number(fx.tEnd ?? 0).toFixed(1)}s`;
-        const what = ppActionLabel(fx.action);
-        const why = fx.reason ? ` Lý do: ${fx.reason}` : '';
-        if (result?.ok) {
-          applied += 1;
-          lines.push(`${applied}. ${who}, ${span}: ${what}. Đã sửa ${result.frames} khung.${why}`);
-        } else {
-          missed += 1;
-          lines.push(`Bỏ qua ${who}, ${span}: ${what}. ${result?.why || 'Không áp được.'}${why}`);
-        }
-      }
-    } finally {
-      ppBatchApplying = false;
-    }
-    auditKeyframes();
-    const head = missed
-      ? `Đã nạp "${out.file || chosen}": áp ${applied} mục, bỏ qua ${missed} mục.`
-      : `Đã nạp "${out.file || chosen}": áp ${applied} mục vào mocap.`;
-    showPpNotice(missed ? 'warn' : 'ok', `${head}\n${lines.join('\n')}\nĐã quét lại lỗi sau khi nạp. Cảnh đã đổi — bấm Hoàn tác nếu muốn lùi từng bước.`);
-    await refreshAiFixList();
-    if (el.ppFixSelect && [...el.ppFixSelect.options].some((o) => o.value === (out.file || chosen))) {
-      el.ppFixSelect.value = out.file || chosen;
-      announceSelectedFix(false);
-    }
-  } catch (err) {
-    showPpNotice('err', `Nạp sửa AI thất bại. Cảnh có thể chỉ đổi một phần.\nLý do: ${err?.message || err}.`);
-  } finally {
-    if (btn) {
-      btn.textContent = oldLabel || 'Nạp sửa AI';
-      btn.disabled = capturedFrames.length === 0;
-    }
-  }
+const { refreshAiFixList } = initAiFixUi({
+  el,
+  getCapturedFrames: () => capturedFrames,
+  showPpNotice,
+  applyPostProcessAction,
+  ppActionLabel,
+  auditKeyframes,
+  setPpBatchApplying: (value) => { ppBatchApplying = value; },
 });
-
 
 async function restoreLatestMocapFromServer() {
   try {

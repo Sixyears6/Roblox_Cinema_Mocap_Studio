@@ -104,6 +104,8 @@ setx BLENDER_PATH "D:\Apps\Blender\blender.exe"
 
 Rig R15 dùng sẵn nằm trong `assets/mrxeno_r15_rig/`. Thông số xương, giới hạn góc khớp và bảng ánh xạ 19 khớp R15 nằm trong `rig_config.json`. Muốn đổi rig, tải file lên qua giao diện (`/api/upload_asset`) thay vì sửa trực tiếp thư mục này.
 
+Repository hiện chưa ghi nguồn hoặc giấy phép của model `MrXen0_R15RIG_v1.2.glb`; cần xác minh quyền phân phối trước khi đưa model này vào release công khai. Chuyển file sang Git LFS không thay đổi nghĩa vụ giấy phép.
+
 ### 2.6. Asset anime mẫu
 
 Thư mục `assets/anime_samples/` có 4 model anime `.glb` CC0 để thử preview, recolor hoặc làm skeleton trong Blender:
@@ -300,6 +302,7 @@ Khung chung giữa các bước là **schema `mocap_v2`** (`backend/motion/mocap
 Roblox_Cinema_Mocap_Studio/
 ├── START_STUDIO.bat      Khởi động nhanh trên Windows
 ├── requirements.txt      Thư viện Python
+├── requirements-ci.txt   Thư viện Python tối thiểu cho test CI
 ├── package.json          "type": "module" cho test Node.js
 ├── rig_config.json       Cấu hình rig R15
 ├── code_hygiene.md       Quy tắc viết code (test kiểm tra tự động)
@@ -413,20 +416,21 @@ Muốn "reset" Studio về trạng thái sạch: tắt server rồi xoá thư m�
 
 ## 10. Kiểm thử và CI
 
-Chạy toàn bộ trên máy (cần Python và Node.js):
+Chạy toàn bộ test trên máy (cần Python và Node.js), giống CI:
 
 ```powershell
-py -3.13 tests/run_all_tests.py
+node --test tests/*.mjs
+py -3.13 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-Chạy riêng một nhóm:
+`tests/run_all_tests.py` vẫn có thể dùng để chạy nhóm test hồi quy cốt lõi đã chọn. Chạy riêng một nhóm:
 
 ```powershell
 py -3.13 -m unittest -v tests/test_motion_filters.py
 node --test tests/test_self_collision_solver.mjs
 ```
 
-GitHub Actions (`.github/workflows/ci.yml`) chạy ở mỗi lần push/PR vào `main` trên Ubuntu với Python 3.12 + Node 20, gồm: kiểm tra quy tắc code, test frontend (rig, chống xuyên thấu, giải phẫu, Manual QA, MediaPipe) và test backend thuần Python (schema, bộ lọc, hồi quy, MIME). Test cần GPU hoặc Blender chỉ chạy được trên máy bạn.
+GitHub Actions (`.github/workflows/ci.yml`) chạy ở mỗi lần push/PR vào `main` trên Ubuntu với Python 3.12 + Node 20. Workflow cài `requirements-ci.txt` và `npm ci`, sau đó chạy toàn bộ test Node.js và Python cùng các quy tắc code hygiene. Test cần GPU hoặc Blender chỉ chạy được trên máy bạn.
 
 ---
 

@@ -34,11 +34,15 @@ test('three-vrm official package and loader integration are declared', () => {
   assert.ok(appSource.includes("import { VRMLoaderPlugin } from '@pixiv/three-vrm';"));
   assert.ok(appSource.includes('new VRMLoaderPlugin(parser'));
 
+  const secondaryAnimationSource = fs.readFileSync(
+    new URL('../frontend/retarget/vrm_secondary_animation.js', import.meta.url),
+    'utf8'
+  );
+  assert.ok(secondaryAnimationSource.includes("group.kind === 'hair' || group.kind === 'skirt'"));
   const retargetSource = fs.readFileSync(
     new URL('../frontend/retarget/vrm_retarget.js', import.meta.url),
     'utf8'
   );
-  assert.ok(retargetSource.includes("group.kind === 'hair' || group.kind === 'skirt'"));
   assert.ok(retargetSource.includes("actor.vrmSkirtRig.weightedVertices === 0 ? 28 : 34"));
 });
 

@@ -1,0 +1,5 @@
+# Lightweight dependencies used by the Python unit tests in GitHub Actions.
+numpy>=1.26.0,<2.6.0
+opencv-python-headless>=4.8.0,<6.0.0
+Pillow>=10.0.0,<14.0.0
+onnxruntime>=1.17.0,<1.25.0
