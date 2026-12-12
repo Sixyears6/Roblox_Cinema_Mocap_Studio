@@ -1,3 +1,6 @@
 {
-  "type": "module"
+  "type": "module",
+  "dependencies": {
+    "@pixiv/three-vrm": "^3.6.1"
+  }
 }

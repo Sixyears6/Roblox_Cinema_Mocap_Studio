@@ -22,6 +22,66 @@ export function ensureQuatHemisphere(qPrev, qCurr) {
   return out;
 }
 
+export class QuaternionAngularVelocityGate {
+  constructor(maxAngularVelocity = 25.0) {
+    this.maxAngularVelocity = Math.max(0, Number.isFinite(maxAngularVelocity) ? maxAngularVelocity : 25.0);
+    this._accepted = null;
+    this._pending = null;
+    this._tPrev = null;
+  }
+
+  reset() {
+    this._accepted = null;
+    this._pending = null;
+    this._tPrev = null;
+  }
+
+  filter(qIn, t = null, dt = null) {
+    const q = qIn instanceof THREE.Quaternion
+      ? qIn.clone()
+      : (Array.isArray(qIn) && qIn.length === 4
+        ? new THREE.Quaternion(qIn[0], qIn[1], qIn[2], qIn[3])
+        : new THREE.Quaternion());
+    if (
+      !Number.isFinite(q.x) || !Number.isFinite(q.y) ||
+      !Number.isFinite(q.z) || !Number.isFinite(q.w) ||
+      q.lengthSq() < 1e-12
+    ) {
+      return this._accepted ? this._accepted.clone() : new THREE.Quaternion();
+    }
+    q.normalize();
+
+    if (!this._accepted) {
+      this._accepted = q.clone();
+      this._tPrev = t;
+      return q;
+    }
+
+    const rawDt = t !== null && this._tPrev !== null ? Math.abs(t - this._tPrev) : 1 / 30;
+    const stepDt = Number.isFinite(dt) && dt > 0
+      ? dt
+      : (rawDt >= 1e-4 ? rawDt : 1 / 30);
+    this._tPrev = t;
+    const candidate = ensureQuatHemisphere(this._accepted, q);
+    const maxStep = this.maxAngularVelocity * stepDt;
+
+    if (this._pending && this._pending.angleTo(candidate) <= maxStep) {
+      this._accepted.copy(candidate);
+      this._pending = null;
+      return candidate;
+    }
+
+    if (this._accepted.angleTo(candidate) <= maxStep) {
+      this._accepted.copy(candidate);
+      this._pending = null;
+      return candidate;
+    }
+
+    this._pending = candidate;
+    return this._accepted.clone();
+  }
+}
+
 export class OneEuroFilter1D {
   constructor(minCutoff = 1.0, beta = 0.0, dCutoff = 1.0) {
     this.minCutoff = minCutoff;

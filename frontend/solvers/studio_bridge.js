@@ -1,10 +1,12 @@
 import * as THREE from '../../vendor/three/build/three.module.js';
 import {
   QuaternionOneEuroFilter,
+  QuaternionAngularVelocityGate,
   OneEuroFilter3D,
   ensureQuatHemisphere,
 } from './motion_filters.js';
 import { classifyFrameFraming } from './shot_framing.js';
+import { computeFloorClampY } from './shot_root.js';
 import { isValidActorDetection, detectCrossingAmbiguity, normalizeActorFrameContract } from './frame_contract.js';
 import {
   RIG_CONFIG,
@@ -12,8 +14,10 @@ import {
   SHORT_TO_JOINT_MAP,
   JOINT_KEYS,
   sanitizeQuat,
+  clampSwingTwist,
   computeScapulaFollow,
   retargetSmplToR15,
+  normalizeSmplRootPos,
   solveSingleActorPose,
   generateBlenderPythonScriptFromPayload,
   generateRobloxLuaScriptFromPayload,
@@ -67,16 +71,20 @@ function ensureOneEuroBank(actor, params, reset = false) {
 
   if (!actor._oneEuroBank || reset) {
     const quats = {};
+    const angularVelocity = {};
     for (const k of JOINT_KEYS) {
       quats[k] = new QuaternionOneEuroFilter(minCutoff, beta, dCutoff);
+      angularVelocity[k] = new QuaternionAngularVelocityGate();
     }
     actor._oneEuroBank = {
       quats,
+      angularVelocity,
       root: new OneEuroFilter3D(Math.max(0.6, minCutoff * 1.15), beta * 0.65, dCutoff),
     };
     return actor._oneEuroBank;
   }
 
+  if (!actor._oneEuroBank.angularVelocity) actor._oneEuroBank.angularVelocity = {};
   for (const k of JOINT_KEYS) {
     const f = actor._oneEuroBank.quats[k];
     if (f) {
@@ -85,6 +93,9 @@ function ensureOneEuroBank(actor, params, reset = false) {
       f.dCutoff = dCutoff;
     } else {
       actor._oneEuroBank.quats[k] = new QuaternionOneEuroFilter(minCutoff, beta, dCutoff);
+    }
+    if (!actor._oneEuroBank.angularVelocity?.[k]) {
+      actor._oneEuroBank.angularVelocity[k] = new QuaternionAngularVelocityGate();
     }
   }
   if (actor._oneEuroBank.root) {
@@ -97,8 +108,24 @@ function ensureOneEuroBank(actor, params, reset = false) {
 
 export function resetActorOneEuro(actor) {
   if (!actor?._oneEuroBank) return;
-  for (const k of JOINT_KEYS) actor._oneEuroBank.quats?.[k]?.reset();
+  for (const k of JOINT_KEYS) {
+    actor._oneEuroBank.quats?.[k]?.reset();
+    actor._oneEuroBank.angularVelocity?.[k]?.reset();
+  }
   actor._oneEuroBank.root?.reset();
+}
+
+function clampJointQuaternion(q, jointKey, applyLimits = true) {
+  if (!applyLimits) return sanitizeQuat(q);
+  const limit = RIG_CONFIG.anatomicalLimits?.[jointKey];
+  if (!limit) return sanitizeQuat(q);
+  return clampSwingTwist(
+    sanitizeQuat(q),
+    limit.axis,
+    limit.maxSwingRad,
+    limit.minTwistRad,
+    limit.maxTwistRad
+  );
 }
 
 
@@ -395,7 +422,15 @@ export function solveFrameActorsV2(actors, rawFrame, opts = {}) {
         conf: src.conf ?? 0.98,
       };
 
-      const retargeted = retargetSmplToR15(smplInput, { applyLimits: opts.applyLimits !== false });
+      const extremityRollBlend = clamp(
+        safeNum(opts.extremityRollBlend, actor.isVrmAsset ? 1 : 0),
+        0,
+        1
+      );
+      const retargeted = retargetSmplToR15(smplInput, {
+        applyLimits: opts.applyLimits !== false,
+        extremityRollBlend,
+      });
       const quatsCopy = {};
       const useFilter = !snapInstant && opts.applyOneEuro !== false;
 
@@ -403,6 +438,8 @@ export function solveFrameActorsV2(actors, rawFrame, opts = {}) {
         const qPrev = actor.quats[k];
         let qNext = sanitizeQuat(retargeted.quats[k]);
         if (qPrev && !isCut) qNext = ensureQuatHemisphere(qPrev, qNext);
+        qNext = bank.angularVelocity[k].filter(qNext, tSec, dt);
+        qNext = clampJointQuaternion(qNext, k, opts.applyLimits !== false);
         if (useFilter) {
           qNext = sanitizeQuat(bank.quats[k].filter(qNext, tSec, dt));
         } else {
@@ -415,11 +452,17 @@ export function solveFrameActorsV2(actors, rawFrame, opts = {}) {
         quatsCopy[k] = qNext.clone();
       }
 
-      const rawRoot = retargeted.rootPos || [0, 0, 0];
+      const rawRoot = normalizeSmplRootPos(actor, retargeted.rootPos || [0, 0, 0], isCut);
       const filteredRoot = useFilter
         ? bank.root.filter(rawRoot, tSec, dt)
         : (bank.root.reset(), bank.root.filter(rawRoot, tSec, dt));
-      actor.pose.rootPos = roundArr(filteredRoot, 4, [0, 0, 0]);
+      const baseRootY = safeNum(actor.baseRootY, RIG_CONFIG.boneLengths.baseRootY);
+      const groundedRoot = [
+        filteredRoot[0],
+        computeFloorClampY(actor.quats, RIG_CONFIG, baseRootY, filteredRoot[1], false),
+        filteredRoot[2],
+      ];
+      actor.pose.rootPos = roundArr(groundedRoot, 4, [0, 0, 0]);
 
       const { clavLocL, clavLocR } = computeScapulaFollow(actor.rig);
       actor.clavLocL = clavLocL;
@@ -519,31 +562,44 @@ export function solveFrameActorsV2(actors, rawFrame, opts = {}) {
         (globalThis.USE_KALIDOKIT ||
           (typeof document !== 'undefined' && document.getElementById('chkKalidokit')?.checked))
       );
+      const extremityRollBlend = clamp(
+        safeNum(opts.extremityRollBlend, actor.isVrmAsset ? 1 : 0),
+        0,
+        1
+      );
       const poseOpts = {
         alpha: useOneEuro ? 1.0 : alpha,
         snapInstant: useOneEuro ? true : snapInstant,
         isCut,
         zScale,
         footLock: effFootLock,
+        extremityRollBlend,
         rigSignals: det.rigSignals || null,
-        shotType: rawFrame.shotType || classifyFrameFraming(det.lm2d),
+        shotType: opts.upperBodyOnly ? 'UPPER_BODY' : (rawFrame.shotType || classifyFrameFraming(det.lm2d)),
         limbOverrides: rawFrame.limbOverrides || opts.limbOverrides || null,
+        upperBodyOnly: Boolean(opts.upperBodyOnly),
+        trackInFrameArms: Boolean(opts.trackInFrameArms),
+        wristRollBlend: Number.isFinite(opts.wristRollBlend) ? clamp(opts.wristRollBlend, 0, 1) : undefined,
         otherActors: solvedMeta.map((o) => ({ rootPos: actors[o.slot]?.pose?.rootPos, Q: actors[o.slot]?.quats, rigConfig: RIG_CONFIG })),
       };
       const useOpenRig = Boolean(opts.useOpenRigIk || globalThis.USE_OPENRIG_IK || (typeof document !== 'undefined' && document.getElementById('chkOpenRigIk')?.checked));
-      const m = (_kalidoSolver && useKalido && _kalidoSolver(actor, det.wlm, det.lm2d, poseOpts))
-        || (_openRigSolver && useOpenRig && _openRigSolver(actor, det.wlm, det.lm2d, poseOpts))
+      const m = (!opts.upperBodyOnly && _kalidoSolver && useKalido && _kalidoSolver(actor, det.wlm, det.lm2d, poseOpts))
+        || (!opts.upperBodyOnly && _openRigSolver && useOpenRig && _openRigSolver(actor, det.wlm, det.lm2d, poseOpts))
         || solveSingleActorPose(actor, det.wlm, det.lm2d, poseOpts);
 
+      const bank = ensureOneEuroBank(actor, oneEuroParams, isCut);
+      for (const k of JOINT_KEYS) {
+        const gated = bank.angularVelocity[k].filter(actor.quats[k], tSec, dt);
+        const limited = clampJointQuaternion(gated, k, opts.applyLimits !== false);
+        const qOut = sanitizeQuat(useOneEuro
+          ? bank.quats[k].filter(limited, tSec, dt)
+          : limited);
+        actor.quats[k].copy(qOut);
+        actor.pose[k] = quatToEulerArr(qOut, THREE);
+        if (actor.rig?.[k]) actor.rig[k].quaternion.copy(qOut);
+        m.quatsCopy[k] = qOut.clone();
+      }
       if (useOneEuro) {
-        const bank = ensureOneEuroBank(actor, oneEuroParams, isCut);
-        for (const k of JOINT_KEYS) {
-          const qFilt = sanitizeQuat(bank.quats[k].filter(actor.quats[k], tSec, dt));
-          actor.quats[k].copy(qFilt);
-          actor.pose[k] = quatToEulerArr(qFilt, THREE);
-          if (actor.rig?.[k]) actor.rig[k].quaternion.copy(qFilt);
-          m.quatsCopy[k] = qFilt.clone();
-        }
         const rFilt = bank.root.filter(actor.pose.rootPos, tSec, dt);
         actor.pose.rootPos = roundArr(rFilt, 4, [0, 0, 0]);
         if (actor.rig?.root) {
@@ -559,9 +615,8 @@ export function solveFrameActorsV2(actors, rawFrame, opts = {}) {
         actor.clavLocR = clav.clavLocR;
         m.clavLocL = clav.clavLocL;
         m.clavLocR = clav.clavLocR;
-      } else if (isCut) {
-        resetActorOneEuro(actor);
       }
+      if (isCut && !useOneEuro) resetActorOneEuro(actor);
 
       m.footLock = effFootLock;
       m.source = 'keypoints3d';

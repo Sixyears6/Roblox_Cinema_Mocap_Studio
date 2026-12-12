@@ -54,7 +54,7 @@ function decomposeYawSwing(q) {
  * so the 3D distal direction stays accurate while lowerArm/lowerLeg never
  * bend sideways (Z=0) or twist unnaturally (Y=0).
  */
-export function enforceOneDofHinge(qUpperIn, qLowerIn, isLeg, st = null) {
+export function enforceOneDofHinge(qUpperIn, qLowerIn, isLeg, st = null, side = null) {
   const qUpper = safeUnitQuat(qUpperIn);
   const qLower = safeUnitQuat(qLowerIn);
 
@@ -66,7 +66,9 @@ export function enforceOneDofHinge(qUpperIn, qLowerIn, isLeg, st = null) {
   const maxPhi = isLeg ? 1.00 : 1.30;
   let phiRaw = (horiz < 1e-3)
     ? (st && Number.isFinite(st.phiRaw) ? st.phiRaw : 0)
-    : (isLeg ? Math.atan2(-v.x, -v.z) : Math.atan2(v.x, v.z));
+    : (isLeg
+      ? Math.atan2(-v.x, -v.z)
+      : (side === 'R' ? Math.atan2(-v.x, v.z) : Math.atan2(v.x, v.z)));
   if (st && Number.isFinite(st.phiRaw)) {
     phiRaw = st.phiRaw + wrapPi(phiRaw - st.phiRaw);
   }
@@ -235,7 +237,7 @@ export function applyR15AnatomyFixes(Q, lm2d, rigConfig, opts = {}) {
     const uaKey = side === 'L' ? 'leftUpperArm' : 'rightUpperArm';
     const laKey = side === 'L' ? 'leftLowerArm' : 'rightLowerArm';
     const qUaGuarded = guardFrontFacingArmDepth(Q[uaKey], qUpperWorld, lm2d, side);
-    const fixedArm = enforceOneDofHinge(qUaGuarded, Q[laKey], false, getSt(uaKey));
+    const fixedArm = enforceOneDofHinge(qUaGuarded, Q[laKey], false, getSt(uaKey), side);
     Q[uaKey].copy(fixedArm.qUpper);
     Q[laKey].copy(fixedArm.qLower);
   }
@@ -250,9 +252,10 @@ export function applyR15AnatomyFixes(Q, lm2d, rigConfig, opts = {}) {
   }
   enforceInnerThighClearance(Q, rigConfig, opts);
 
-  // 4. Strictly lock distal joints
-  Q.leftHand.set(0, 0, 0, 1);
-  Q.rightHand.set(0, 0, 0, 1);
-  Q.leftFoot.set(0, 0, 0, 1);
-  Q.rightFoot.set(0, 0, 0, 1);
+  if (!(opts.extremityRollBlend > 0)) {
+    Q.leftHand.set(0, 0, 0, 1);
+    Q.rightHand.set(0, 0, 0, 1);
+    Q.leftFoot.set(0, 0, 0, 1);
+    Q.rightFoot.set(0, 0, 0, 1);
+  }
 }

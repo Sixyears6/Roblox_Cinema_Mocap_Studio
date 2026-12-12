@@ -27,6 +27,8 @@
           <span id="aiStatusText">Khởi tạo AI...</span>
         </span>
         <button id="btnSelectVideo" type="button">Chọn video</button>
+        <button id="btnWebcam" type="button" title="Bật webcam và bắt chuyển động trực tiếp bằng MediaPipe">Webcam trực tiếp</button>
+        <button id="btnUpperBodyMode" type="button" aria-pressed="false" title="Chỉ bắt đầu, thân trên và tay; hai chân giữ pose nghỉ">Chỉ bắt nửa người</button>
         <button id="btnPlayPause" type="button" disabled>Phát / Dừng</button>
         <button id="btnCapture" type="button" class="primary" disabled>Quét &amp; Ghi (GPU)</button>
         <div class="export-wrap">
@@ -86,8 +88,14 @@
               <span class="badge" id="gpuBadge">GPU 3D: ...</span>
               <span class="spacer"></span>
               <label class="toggle"><input type="checkbox" id="chkShowBones" checked /> Xương</label>
+              <label class="toggle" title="Giới hạn góc xoay VRM để giảm méo khớp/trang phục">
+                <input type="checkbox" id="chkVrmBoneLimits" checked /> Giới hạn xương
+              </label>
+              <button id="btnVrmResetPose" type="button" disabled title="Đưa các xương humanoid VRM về pose gốc">VRM T-Pose</button>
+              <label class="toggle" title="Hiện collider đang khai báo trong VRM và capsule đùi hỗ trợ váy"><input type="checkbox" id="chkShowColliders" disabled /> Collider</label>
+              <span class="badge" id="vrmColliderStatus" title="Chưa nạp model VRM">VRM: —</span>
               <button id="btnLoadAsset" type="button" style="padding:2px 8px;">Nạp rig</button>
-              <input type="file" id="assetInput" accept=".blend,.zip,.obj,.mtl,.png,.jpg,.jpeg,.glb,.gltf,.fbx" multiple hidden />
+              <input type="file" id="assetInput" accept=".blend,.zip,.obj,.mtl,.png,.jpg,.jpeg,.glb,.gltf,.vrm,.fbx" multiple hidden />
             </div>
             <div class="area-body">
               <div id="threeContainer"></div>
@@ -254,7 +262,7 @@
                     <label class="toggle" title="Ghim bàn chân bằng 2-Bone Leg IK"><input type="checkbox" id="chkFootLockIk" checked /> Foot-Lock IK</label>
                     <label class="toggle" title="Dùng bộ giải thử nghiệm Kalidokit"><input type="checkbox" id="chkKalidokit" /> Dùng Kalidokit Solver</label>
                     <label class="toggle" title="Dùng bộ giải 2-Bone IK bản lề 1 trục chuẩn Roblox R15 (OpenRig MIT)"><input type="checkbox" id="chkOpenRigIk" /> OpenRig R15 IK</label>
-                    <label class="toggle"><input type="checkbox" id="chkAutoCam" checked /> Bắt camera</label>
+                    <label class="toggle" title="Tự căn khung hình; thao tác camera sẽ tự chuyển sang điều khiển thủ công"><input type="checkbox" id="chkAutoCam" checked /> Tự căn camera</label>
                     <label class="toggle"><input type="checkbox" id="chkAutoMood" checked /> Ánh sáng phim</label>
                     <label class="toggle"><input type="checkbox" id="chkSnappy" /> Nhịp chibi</label>
                     <label class="toggle"><input type="checkbox" id="chkShorts" /> Khung 9:16</label>
@@ -341,6 +349,7 @@
                       <option value="Chìm sàn / Lơ lửng">Chìm sàn / Lơ lửng</option>
                       <option value="Tráo ID nhân vật">Tráo ID nhân vật</option>
                       <option value="Giật khớp / Sai góc">Giật khớp / Sai góc</option>
+                      <option value="Váy xuyên / Cage váy">Váy xuyên / Cage váy</option>
                       <option value="Khác">Khác</option>
                     </select>
                     <input type="text" id="ppManualNote" placeholder="Ghi chú lỗi frame này..." style="flex:1;min-width:120px;" aria-label="Ghi chú lỗi thủ công" disabled />
@@ -352,10 +361,104 @@
                   <div id="ppFlagList">Dùng timeline để nhảy tới các điểm cắt cảnh hoặc cờ giao cắt.</div>
                 </div>
               </details>
+
+              <details class="sub-box" open>
+                <summary>Chữa váy &amp; nghiệm thu (E1-E6)</summary>
+                <div class="sub-content">
+                  <div class="grid-2">
+                    <label class="toggle" title="Váy đã vá bằng shape key/blendshape mở rộng tại các khung xuyên">
+                      <input type="checkbox" id="chkDressBlendshape" /> E1 Shape key váy
+                    </label>
+                    <label class="toggle" title="Pose tay FK và chuỗi xương váy đã sửa tại khung lỗi nặng">
+                      <input type="checkbox" id="chkDressFk" /> E2 Pose tay/FK váy
+                    </label>
+                    <label class="toggle" title="Động tác cực đoan cần animator chỉnh lại đã báo">
+                      <input type="checkbox" id="chkDressExtreme" /> E3 Báo animator
+                    </label>
+                    <label class="toggle" title="Cage váy đã làm lại cho khớp layered clothing">
+                      <input type="checkbox" id="chkDressCage" /> E4 Cage váy
+                    </label>
+                    <label class="toggle" title="Đã test toàn bộ animation và đối chiếu video A2">
+                      <input type="checkbox" id="chkDressFinalTest" /> E5 Test cuối &amp; A2
+                    </label>
+                    <label class="toggle" title="Đã ghi collider và độ cứng để tái sử dụng">
+                      <input type="checkbox" id="chkDressParams" /> E6 Ghi thông số
+                    </label>
+                  </div>
+                  <div class="prop-row" style="flex-wrap:wrap;gap:4px;">
+                    <span class="prop-label">Collider váy (L × W × H)</span>
+                    <input type="number" id="dressColliderX" min="0" step="0.01" value="1.20" style="width:58px;" aria-label="Collider váy chiều X" />
+                    <input type="number" id="dressColliderY" min="0" step="0.01" value="0.18" style="width:58px;" aria-label="Collider váy chiều Y" />
+                    <input type="number" id="dressColliderZ" min="0" step="0.01" value="0.65" style="width:58px;" aria-label="Collider váy chiều Z" />
+                  </div>
+                  <div class="prop-row">
+                    <span class="prop-label">Độ cứng</span>
+                    <input type="range" id="dressStiffness" min="0" max="1" step="0.05" value="0.65" style="flex:1;" aria-label="Độ cứng váy" />
+                    <span id="dressStiffnessVal" class="mono" style="width:40px;text-align:right;">0.65</span>
+                  </div>
+                  <textarea id="dressAcceptanceNote" rows="3" placeholder="Ghi chú khung váy xuyên, cage, frame animator và đối chiếu A2..." aria-label="Ghi chú nghiệm thu váy" style="width:100%;resize:vertical;"></textarea>
+                  <div class="grid-2" style="margin-top:4px;">
+                    <button id="btnDressFlagFrame" type="button" disabled title="Ghim frame hiện tại vào danh sách lỗi váy">Ghim frame váy lỗi</button>
+                    <button id="btnDressSaveAcceptance" type="button" class="primary" disabled title="Lưu bản ghi E1-E6">Lưu nghiệm thu E1-E6</button>
+                  </div>
+                  <div id="dressAcceptanceStatus" role="status" aria-live="polite" style="font-size:10.5px;color:var(--text-muted);margin-top:4px;">Chưa có bản ghi nghiệm thu váy.</div>
+                </div>
+              </details>
             </div>
 
             
             <div class="tab-pane" id="tabJoint">
+              <details class="sub-box" open>
+                <summary>Bộ pose &amp; kiểm thử VRM (3.1-3.6)</summary>
+                <div class="sub-content">
+                  <div class="prop-row">
+                    <span class="prop-label">Pose</span>
+                    <select id="vrmPosePreset" style="flex:1;max-width:190px;">
+                      <option value="stand">Đứng thẳng</option>
+                      <option value="lean">Nghiêng người</option>
+                      <option value="weight">Dồn trọng lượng</option>
+                      <option value="elbow">Gập khuỷu nhẹ</option>
+                      <option value="head">Nghiêng đầu</option>
+                    </select>
+                  </div>
+                  <div class="grid-2">
+                    <button id="btnApplyVrmPose" type="button" class="primary" disabled>Áp pose</button>
+                    <button id="btnCaptureVrmViews" type="button" disabled>Chụp trước/ngang/sau</button>
+                  </div>
+                  <div class="prop-row" style="flex-wrap:wrap;gap:4px;">
+                    <span class="prop-label">Giảm giới hạn</span>
+                    <input type="number" id="vrmLimitHead" min="5" max="55" step="5" value="35" style="width:58px;" aria-label="Giới hạn đầu" />
+                    <input type="number" id="vrmLimitArm" min="5" max="110" step="5" value="100" style="width:58px;" aria-label="Giới hạn tay" />
+                    <input type="number" id="vrmLimitKnee" min="5" max="140" step="5" value="140" style="width:58px;" aria-label="Giới hạn gối" />
+                  </div>
+                  <textarea id="vrmPoseDefectNote" rows="3" placeholder="Pose méo (tay áo xẹp, khuỷu/đầu/gối...), trục cần hạ và weight cần sửa..." aria-label="Ghi chú lỗi pose VRM" style="width:100%;resize:vertical;"></textarea>
+                  <div class="prop-row">
+                    <input type="text" id="vrmTestModel" placeholder="Model VRM thứ hai (tên file)" style="flex:1;min-width:120px;" aria-label="Model VRM kiểm tra chung" />
+                  </div>
+                  <div class="grid-2">
+                    <button id="btnSaveVrmPoseLog" type="button" class="primary" disabled>Lưu nhật ký pose</button>
+                    <button id="btnExportVrmWeightNotes" type="button" disabled>Ghi chú weight Blender</button>
+                  </div>
+                  <div id="vrmPoseTestStatus" role="status" aria-live="polite" class="field-hint">Chưa chạy bộ pose VRM.</div>
+                </div>
+              </details>
+              <details class="sub-box" open>
+                <summary>Collider &amp; vật lý váy (D1-D8)</summary>
+                <div class="sub-content">
+                  <div class="prop-row">
+                    <label class="prop-label" for="selSkirtPhysicsProfile">Preset</label>
+                    <select id="selSkirtPhysicsProfile" style="flex:1;max-width:190px;">
+                      <option value="soft">Mềm</option>
+                      <option value="medium" selected>Vừa</option>
+                      <option value="hard">Cứng</option>
+                    </select>
+                  </div>
+                  <p class="field-hint">Xuất script Blender để tạo capsule cho đùi/bắp chân, gắn theo xương đang animate, thêm liên kết dọc/ngang/chéo cho chuỗi xương váy và cấu hình Cloth/pinning. Có thể chỉnh từng capsule trong COLLIDER_OVERRIDES của script.</p>
+                  <p class="field-hint">Blender không có nút “Sync Bone” riêng; collider được parent vào xương. Script chỉ cấu hình mô phỏng khi tìm thấy mesh và xương váy phù hợp.</p>
+                  <button id="btnExportSkirtPhysics" type="button" class="primary" style="width:100%;">Tải script setup Blender (.py)</button>
+                  <div id="skirtPhysicsStatus" role="status" aria-live="polite" class="field-hint">Script dùng armature đang chọn, Roblox_R15_Actor* hoặc Roblox_R15. Tên mesh/xương váy cần chứa skirt, dress, cloth hoặc vay; Blender Cloth tự phát hiện collision objects trong scene, không có gán collider riêng từng chuỗi xương.</div>
+                </div>
+              </details>
               <details class="sub-box" open>
                 <summary>Chỉnh khớp trực tiếp</summary>
                 <div class="sub-content">
@@ -433,6 +536,9 @@
       <div class="status-keys">
         <span><kbd>Chuột trái</kbd> chọn</span>
         <span><kbd>Chuột giữa</kbd> xoay camera</span>
+        <span><kbd>Shift + chuột giữa</kbd> pan</span>
+        <span><kbd>Chuột phải</kbd> pan</span>
+        <span><kbd>Con lăn</kbd> zoom</span>
         <span><kbd>G</kbd> di chuyển hông</span>
         <span><kbd>R</kbd> xoay khớp</span>
         <span><kbd>Esc</kbd> thoát công cụ</span>
@@ -444,6 +550,7 @@
     {
       "imports": {
         "three": "/vendor/three/build/three.module.js",
+        "@pixiv/three-vrm": "/vendor/three-vrm/three-vrm.module.js",
         "three/addons/": "/vendor/three/examples/jsm/"
       }
     }

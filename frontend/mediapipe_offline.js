@@ -117,8 +117,10 @@ export async function initOfflineMediaPipe(maxPoses = 4, healthDoc = null, deps 
   const modulePath = probe.module_url || LOCAL_MP_CANDIDATES.modulePaths[0];
   const wasmDir = probe.wasm_url || LOCAL_MP_CANDIDATES.wasmDir;
   const modelPath = probe.model_url || LOCAL_MP_CANDIDATES.modelPaths[0];
+  const handModelPath = probe.hand_model_url || null;
 
   let assetWarnings = [];
+  let handModelAvailable = false;
   if (!deps.skipAssetCheck) {
     const assets = await checkBrowserAssets([
       { url: modulePath, kind: 'module' },
@@ -134,6 +136,15 @@ export async function initOfflineMediaPipe(maxPoses = 4, healthDoc = null, deps 
       return failure('assets', 'asset_bad_mime', list, { assets });
     }
     assetWarnings = assets.warnings;
+    if (handModelPath) {
+      const handAssets = await checkBrowserAssets([{ url: handModelPath, kind: 'model' }], deps.fetch || globalThis.fetch);
+      handModelAvailable = handAssets.ok;
+      if (!handAssets.ok) {
+        assetWarnings.push({ kind: 'hand_model', detail: `Không tải được model bàn tay: ${handAssets.missing.map((item) => item.url).join(', ')}` });
+      }
+    }
+  } else {
+    handModelAvailable = Boolean(handModelPath);
   }
 
   let visionMod;
@@ -163,24 +174,64 @@ export async function initOfflineMediaPipe(maxPoses = 4, healthDoc = null, deps 
     minTrackingConfidence: 0.45,
   };
   let gpuError = '';
+  let landmarker;
+  let delegate;
   try {
-    const landmarker = await PoseLandmarker.createFromOptions(fileset, {
+    landmarker = await PoseLandmarker.createFromOptions(fileset, {
       ...baseOpts,
       baseOptions: { modelAssetPath: modelPath, delegate: 'GPU' },
     });
-    return { available: true, landmarker, delegate: 'GPU', stage: 'ready', assetWarnings };
+    delegate = 'GPU';
   } catch (err) {
     gpuError = errText(err);
+    try {
+      landmarker = await PoseLandmarker.createFromOptions(fileset, {
+        ...baseOpts,
+        baseOptions: { modelAssetPath: modelPath, delegate: 'CPU' },
+      });
+      delegate = 'CPU';
+    } catch (cpuErr) {
+      return failure('landmarker', 'landmarker_init_failed', `GPU: ${gpuError} | CPU: ${errText(cpuErr)}`, { gpuError });
+    }
   }
-  try {
-    const landmarker = await PoseLandmarker.createFromOptions(fileset, {
-      ...baseOpts,
-      baseOptions: { modelAssetPath: modelPath, delegate: 'CPU' },
-    });
-    return { available: true, landmarker, delegate: 'CPU', stage: 'ready', gpuError, assetWarnings };
-  } catch (err) {
-    return failure('landmarker', 'landmarker_init_failed', `GPU: ${gpuError} | CPU: ${errText(err)}`, { gpuError });
+
+  let handLandmarker = null;
+  let handWarning = '';
+  if (handModelPath && handModelAvailable && visionMod.HandLandmarker) {
+    const handOptions = {
+      runningMode: 'VIDEO',
+      numHands: 2,
+      minHandDetectionConfidence: 0.45,
+      minHandPresenceConfidence: 0.45,
+      minTrackingConfidence: 0.45,
+    };
+    try {
+      handLandmarker = await visionMod.HandLandmarker.createFromOptions(fileset, {
+        ...handOptions,
+        baseOptions: { modelAssetPath: handModelPath, delegate },
+      });
+    } catch (preferredErr) {
+      if (delegate === 'GPU') {
+        try {
+          handLandmarker = await visionMod.HandLandmarker.createFromOptions(fileset, {
+            ...handOptions,
+            baseOptions: { modelAssetPath: handModelPath, delegate: 'CPU' },
+          });
+        } catch (cpuErr) {
+          handWarning = `Không khởi tạo được Hand Landmarker: GPU ${errText(preferredErr)}; CPU ${errText(cpuErr)}`;
+        }
+      } else {
+        handWarning = `Không khởi tạo được Hand Landmarker: ${errText(preferredErr)}`;
+      }
+    }
+  } else if (handModelPath && !handModelAvailable) {
+    handWarning = 'Thiếu model bàn tay local; ngón tay sẽ không được retarget.';
+  } else if (handModelPath && !visionMod.HandLandmarker) {
+    handWarning = 'Bundle MediaPipe thiếu HandLandmarker.';
   }
+  return {
+    available: true, landmarker, handLandmarker, handWarning, delegate, stage: 'ready', gpuError, assetWarnings,
+  };
 }
 
 /**

@@ -92,5 +92,6 @@ export function solveBlockyArmBasis(shPos, elPos, wrPos, parentWorldQuat, prevBe
     qLower = new THREE.Quaternion().setFromUnitVectors(DOWN, b).normalize();
   }
 
-  return { qUpper, qLower, bendDirLocal: _z.clone() };
+  const bendDirLocal = _z.clone();
+  return { qUpper, qLower, poleLocal: bendDirLocal.clone(), bendDirLocal };
 }

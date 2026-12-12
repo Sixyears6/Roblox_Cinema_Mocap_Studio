@@ -275,3 +275,46 @@ test('Acceptance metric (dRoll & geomDeg): 120f clip arms, legs, torso, neck, he
     assert.ok(maxGeom[k] < 15, `120f clip ${k} max geomDeg must be < 15deg/frame, got ${maxGeom[k].toFixed(2)}deg`);
   }
 });
+
+test('debugTwist logs arm diagnostics and world steps without changing the solved pose', () => {
+  const baseline = freshActor();
+  const debugActor = freshActor();
+  const frames = [
+    makeBaseLandmarks({}),
+    makeBaseLandmarks({ 13: [0.20, 0.78, 0.0], 15: [0.20, 1.06, 0.0] }),
+  ];
+  const logs = [];
+  const originalDebug = console.debug;
+
+  try {
+    console.debug = (...args) => logs.push(args);
+    for (let i = 0; i < frames.length; i++) {
+      const { wlm, lm2d } = frames[i];
+      solveSingleActorPose(baseline, wlm, lm2d, { snapInstant: true, isCut: i === 0 });
+      solveSingleActorPose(debugActor, wlm, lm2d, { snapInstant: true, isCut: i === 0, debugTwist: true, frame: i });
+    }
+  } finally {
+    console.debug = originalDebug;
+  }
+
+  assert.equal(logs.length, 4, 'Expected one diagnostic log per arm per frame');
+  for (const [index, side] of ['left', 'right', 'left', 'right'].entries()) {
+    assert.equal(logs[index][0], '[rig_solver] debugTwist');
+    assert.equal(logs[index][1].arm, side);
+    assert.equal(logs[index][1].frame, index < 2 ? 0 : 1);
+    for (const key of ['dotDown', 'twCap', 'twistAngleDeg', 'sqrtTwistLenSq', 'swingAngleDeg', 'bendDeg']) {
+      assert.ok(Number.isFinite(logs[index][1][key]), `${side} ${key} should be finite`);
+    }
+  }
+  assert.equal(logs[0][1].worldStepDeg, null, 'First frame has no previous world rotation');
+  assert.ok(Number.isFinite(logs[2][1].worldStepDeg), 'Second frame should report the left-arm world step');
+  assert.ok(Number.isFinite(logs[3][1].worldStepDeg), 'Second frame should report the right-arm world step');
+
+  for (const key of Object.keys(baseline.quats)) {
+    assert.ok(
+      baseline.quats[key].toArray().every((value, index) => value === debugActor.quats[key].toArray()[index]),
+      `debugTwist must not change ${key}`,
+    );
+  }
+  assert.deepEqual(debugActor.pose.rootPos, baseline.pose.rootPos, 'debugTwist must not change root position');
+});

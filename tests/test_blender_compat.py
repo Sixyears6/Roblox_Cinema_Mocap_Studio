@@ -1,6 +1,7 @@
 import ast
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -183,6 +184,83 @@ def _generate_blender_script(payload: dict) -> str:
     return cp.stdout
 
 
+def _build_isolated_joint_rotation_payload() -> tuple[dict, dict]:
+    config = json.loads((ROOT_DIR / "rig_config.json").read_text(encoding="utf-8"))
+    compact = config["COMPACT_KEY_MAP"]
+    joint_keys = list(compact)
+    axes = config["anatomicalLimits"]
+    frames = []
+    for frame_index in range(len(joint_keys) + 1):
+        joint_key = joint_keys[frame_index - 1] if frame_index else None
+        axis = axes[joint_key]["axis"] if joint_key else None
+        if axis:
+            length = math.sqrt(sum(value * value for value in axis))
+            half_sin = math.sin(math.pi / 12)
+            q = [value / length * half_sin for value in axis] + [math.cos(math.pi / 12)]
+        else:
+            q = [0.0, 0.0, 0.0, 1.0]
+        quats = {
+            short: (q if key == joint_key else [0.0, 0.0, 0.0, 1.0])
+            for key, short in compact.items()
+        }
+        actor = {"id": 0, "root": [0.0, 0.0, 0.0], "q": quats}
+        frames.append({"frame": frame_index + 1, "t": frame_index / 24, "actors": [actor]})
+
+    blender_bones = {
+        "lowerTorso": "TORSO",
+        "midTorso": "TORSO",
+        "upperTorso": "UpTorso",
+        "neck": "HEAD",
+        "head": "HEAD",
+        "leftClavicle": "FK_UpperArm.L",
+        "leftUpperArm": "FK_UpperArm.L",
+        "leftLowerArm": "FK_LowerArm.L",
+        "leftHand": "FK_Hand.L",
+        "rightClavicle": "FK_UpperArm.R",
+        "rightUpperArm": "FK_UpperArm.R",
+        "rightLowerArm": "FK_LowerArm.R",
+        "rightHand": "FK_Hand.R",
+        "leftUpperLeg": "FK_UpperLeg.L",
+        "leftLowerLeg": "FK_LowerLeg.L",
+        "leftFoot": "FK_Foot.L",
+        "rightUpperLeg": "FK_UpperLeg.R",
+        "rightLowerLeg": "FK_LowerLeg.R",
+        "rightFoot": "FK_Foot.R",
+    }
+    return {
+        "scene": "isolated_joint_rotation_test",
+        "solver": "multi-actor-quaternion-v5",
+        "maxActors": 1,
+        "frames": frames,
+    }, blender_bones
+
+
+def _three_world_rotations() -> dict:
+    js_code = """
+import * as THREE from './vendor/three/build/three.module.js';
+import { createSkeletonHierarchy, JOINT_KEYS, RIG_CONFIG } from './frontend/solvers/rig_solver.js';
+const actor = createSkeletonHierarchy();
+const output = {};
+for (const key of JOINT_KEYS) {
+  const axis = new THREE.Vector3(...RIG_CONFIG.anatomicalLimits[key].axis).normalize();
+  actor.rig[key].quaternion.setFromAxisAngle(axis, Math.PI / 6);
+  actor.rig.root.updateMatrixWorld(true);
+  const q = new THREE.Quaternion().setFromRotationMatrix(actor.rig[key].matrixWorld);
+  output[key] = [q.x, q.y, q.z, q.w];
+  actor.rig[key].quaternion.identity();
+}
+process.stdout.write(JSON.stringify(output));
+"""
+    cp = subprocess.run(
+        ["node", "--input-type=module", "-e", js_code],
+        cwd=str(ROOT_DIR),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(cp.stdout)
+
+
 def _find_blender_exe():
     try:
         from backend import server
@@ -352,6 +430,96 @@ Path(r"{report_json}").write_text(json.dumps(report, indent=2), encoding="utf-8"
                     pos_diff > 0.02 or q_dot < 0.995,
                     f"Deform target '{target}' did not deform across frames (pos_diff={pos_diff:.4f}, q_dot={q_dot:.4f})",
                 )
+
+    def test_isolated_30deg_joint_world_rotation_deviations(self):
+        blender_exe = _find_blender_exe()
+        if blender_exe is None:
+            self.skipTest("Blender executable not found; cannot measure per-joint world rotations.")
+
+        payload, blender_bones = _build_isolated_joint_rotation_payload()
+        script = _generate_blender_script(payload)
+        expected = _three_world_rotations()
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            gen_py = td_path / "generated_joint_rotations.py"
+            gen_py.write_text(script, encoding="utf-8")
+            report_json = td_path / "joint_rotation_report.json"
+            verify_py = td_path / "verify_joint_rotations.py"
+            verify_py.write_text(
+                f"""import bpy, json, math
+from pathlib import Path
+
+report = {{"ok": False, "deviations": {{}}, "errors": []}}
+try:
+    src = Path(r"{gen_py}").read_text(encoding="utf-8")
+    ns = {{"__name__": "__main__"}}
+    exec(compile(src, str(r"{gen_py}"), "exec"), ns)
+    scene = bpy.context.scene
+    arm = bpy.data.objects.get("Roblox_R15") or next((o for o in bpy.data.objects if o.type == 'ARMATURE'), None)
+    if arm is None:
+        raise RuntimeError("Roblox_R15 armature missing after export")
+
+    p = ns["P"]
+    p_t = p.transposed()
+    bone_map = {blender_bones!r}
+    expected = {expected!r}
+    scene.frame_set(1)
+    bpy.context.view_layer.update()
+    deps = bpy.context.evaluated_depsgraph_get()
+    arm_eval = arm.evaluated_get(deps)
+    rest_world = {{}}
+    for key, bone_name in bone_map.items():
+        pb = arm_eval.pose.bones.get(bone_name)
+        if pb is None:
+            raise RuntimeError(f"Mapped Blender bone missing: {{bone_name}}")
+        rest_world[key] = (arm_eval.matrix_world @ pb.matrix).to_quaternion()
+
+    for frame_no, key in enumerate(bone_map, start=2):
+        scene.frame_set(frame_no)
+        bpy.context.view_layer.update()
+        deps = bpy.context.evaluated_depsgraph_get()
+        arm_eval = arm.evaluated_get(deps)
+        pb = arm_eval.pose.bones[bone_map[key]]
+        posed_world = (arm_eval.matrix_world @ pb.matrix).to_quaternion()
+        delta_blender = posed_world @ rest_world[key].inverted()
+        delta_three = (p_t @ delta_blender.to_matrix() @ p).to_quaternion().normalized()
+        exp = expected[key]
+        dot = abs(delta_three.x * exp[0] + delta_three.y * exp[1] + delta_three.z * exp[2] + delta_three.w * exp[3])
+        deviation = math.degrees(2.0 * math.acos(max(-1.0, min(1.0, dot))))
+        report["deviations"][key] = {{
+            "bone": bone_map[key],
+            "degrees": deviation,
+            "blender_quat": [delta_three.x, delta_three.y, delta_three.z, delta_three.w],
+            "three_quat": exp,
+        }}
+    report["ok"] = True
+except Exception:
+    import traceback
+    report["errors"].append(traceback.format_exc())
+
+Path(r"{report_json}").write_text(json.dumps(report, indent=2), encoding="utf-8")
+""",
+                encoding="utf-8",
+            )
+            cp = subprocess.run(
+                [str(blender_exe), "-b", "--python", str(verify_py)],
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            self.assertEqual(cp.returncode, 0, f"Blender headless failed: {cp.stderr}")
+            self.assertTrue(report_json.is_file(), "Blender did not write the joint comparison report")
+            report = json.loads(report_json.read_text(encoding="utf-8"))
+            self.assertTrue(report.get("ok"), f"Blender joint comparison failed: {report.get('errors')}")
+            self.assertEqual(set(report["deviations"]), set(expected))
+
+            print("\nIsolated 30deg Blender vs Three.js world rotation deviations:")
+            print("| JOINT_KEY | BLENDER BONE | DEVIATION |")
+            print("|---|---|---:|")
+            for key, result in report["deviations"].items():
+                self.assertTrue(math.isfinite(result["degrees"]), f"Non-finite deviation for {key}")
+                print(f"| {key} | {result['bone']} | {result['degrees']:.3f} deg |")
 
     def test_ac4_bpy_mock_fallback_check(self):
         """Lightweight bpy API mock verification for environments without Blender."""

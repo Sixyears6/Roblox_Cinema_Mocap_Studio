@@ -532,6 +532,10 @@ def _flatten_npz_mapping(npz_obj: Any) -> dict[str, Any]:
                 pass
         flat[str(k)] = v
 
+        if "__" in str(k):
+            gvhmr_suffix = str(k).rsplit("__", 1)[-1]
+            flat.setdefault(gvhmr_suffix, v)
+
         if "/" in str(k):
             flat.setdefault(str(k).rsplit("/", 1)[-1], v)
     return flat

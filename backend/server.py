@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import mimetypes
 import os
 import re
 import shutil
@@ -41,6 +42,9 @@ from backend.motion.mocap_schema import SCHEMA_VERSION, attach_mocap_v2_to_frame
 from backend.motion.rsi_engine import VIDEO_STYLES, build_rig_signals_sequence
 from backend.motion.smpl_engine import DEFAULT_SMPL_ENGINE, get_smpl_engine_status
 from backend.motion.smpl_loader import apply_rtmw3d_motion_options, parse_import_request
+
+mimetypes.add_type("model/gltf-binary", ".glb")
+mimetypes.add_type("model/gltf-binary", ".vrm")
 
 ort.set_default_logger_severity(3)
 
@@ -415,9 +419,12 @@ def _probe_local_mediapipe() -> dict:
     mp_dir = BASE_DIR / "vendor" / "mediapipe"
     mod = next((n for n in ("vision_bundle.mjs", "tasks-vision.mjs") if (mp_dir / n).is_file()), None)
     mdl = next((n for n in ("pose_landmarker_heavy.task", "pose_landmarker_full.task", "pose_landmarker_lite.task") if (mp_dir / n).is_file()), None)
+    hand_mdl = "hand_landmarker.task"
     has_wasm = (mp_dir / "wasm").is_dir() and any((mp_dir / "wasm").glob("*.wasm"))
     if mod and mdl and has_wasm:
-        return {"available": True, "module_url": f"/vendor/mediapipe/{mod}", "wasm_url": "/vendor/mediapipe/wasm", "model_url": f"/vendor/mediapipe/{mdl}"}
+        result = {"available": True, "module_url": f"/vendor/mediapipe/{mod}", "wasm_url": "/vendor/mediapipe/wasm", "model_url": f"/vendor/mediapipe/{mdl}"}
+        result["hand_model_url"] = f"/vendor/mediapipe/{hand_mdl}"
+        return result
     return {"available": False, "reason": "local_assets_missing"}
 
 def run_rtmw3d_on_bgr(
@@ -1001,6 +1008,8 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
         ".js": "text/javascript",
         ".wasm": "application/wasm",
         ".task": "application/octet-stream",
+        ".glb": "model/gltf-binary",
+        ".vrm": "model/gltf-binary",
     }
 
     def __init__(self, *args, **kwargs):
@@ -1430,9 +1439,9 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
             try:
                 payload = json.loads(raw.decode("utf-8"))
                 files = payload.get("files", [])
-                primary = next((f["name"] for f in files if Path(f["name"]).suffix.lower() in (".blend", ".zip", ".obj", ".glb", ".gltf", ".fbx")), None)
+                primary = next((f["name"] for f in files if Path(f["name"]).suffix.lower() in (".blend", ".zip", ".obj", ".glb", ".gltf", ".vrm", ".fbx")), None)
                 if not primary:
-                    self._send_json({"ok": False, "error": "Can file .blend / .zip / .obj / .glb / .fbx"}, 400)
+                    self._send_json({"ok": False, "error": "Can file .blend / .zip / .obj / .glb / .gltf / .vrm / .fbx"}, 400)
                     return
                 folder_name = re.sub(r"[^a-zA-Z0-9_-]", "_", Path(primary).stem) or "roblox_asset"
                 target_dir = ASSETS_DIR / folder_name
@@ -1453,7 +1462,7 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
                     with zipfile.ZipFile(primary_path, "r") as zf:
                         zf.extractall(target_dir)
                     for cand in sorted(target_dir.rglob("*")):
-                        if cand.is_file() and cand.suffix.lower() in (".blend", ".glb", ".obj", ".fbx"):
+                        if cand.is_file() and cand.suffix.lower() in (".blend", ".glb", ".gltf", ".vrm", ".obj", ".fbx"):
                             primary_path = str(cand); primary_ext = cand.suffix.lower()
                             primary_url = f"/assets/{folder_name}/{cand.relative_to(target_dir).as_posix()}"
                             primary = cand.name; break
@@ -1467,6 +1476,34 @@ class MocapBridgeHandler(SimpleHTTPRequestHandler):
                     "primary_ext": primary_ext, "primary_path": primary_path, "primary_url": primary_url,
                     "preview_glb_url": preview_glb_url, "mtl_url": mtl_url, "base_url": f"/assets/{folder_name}/", "saved_files": saved,
                 })
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        if self.path == "/api/save_vrm_pose_test":
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+                pkg_name = safe_name(payload.get("package_name") or payload.get("scene") or "vrm_pose_test")
+                pkg_dir = PP_ROOT_DIR / pkg_name
+                pkg_dir.mkdir(parents=True, exist_ok=True)
+                out_file = pkg_dir / "vrm_pose_test.json"
+                out_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+                rel_path = out_file.relative_to(BASE_DIR).as_posix()
+                self._send_json({"ok": True, "path": rel_path})
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        if self.path == "/api/save_dress_acceptance":
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+                pkg_name = safe_name(payload.get("package_name") or payload.get("scene") or "dress_acceptance")
+                pkg_dir = PP_ROOT_DIR / pkg_name
+                pkg_dir.mkdir(parents=True, exist_ok=True)
+                out_file = pkg_dir / "dress_acceptance.json"
+                out_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+                rel_path = out_file.relative_to(BASE_DIR).as_posix()
+                self._send_json({"ok": True, "path": rel_path})
             except Exception as exc:
                 self._send_json({"ok": False, "error": str(exc)}, 400)
             return

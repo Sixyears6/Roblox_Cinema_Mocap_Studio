@@ -16,22 +16,23 @@ export const MANUAL_ERROR_KINDS = [
 
 /**
  * Single source of truth: map any playback timestamp (seconds) to the nearest
- * index in capturedFrames so marking keys or manual errors never drifts to 0.
+ * index in chronologically ordered capturedFrames so timeline playback stays fast.
  */
 export function findNearestFrameIndex(capturedFrames = [], tSec = 0) {
   if (!Array.isArray(capturedFrames) || capturedFrames.length === 0) return 0;
   const target = Number.isFinite(tSec) ? tSec : 0;
-  let bestIdx = 0;
-  let bestDist = Infinity;
-  for (let i = 0; i < capturedFrames.length; i++) {
-    const ft = Number(capturedFrames[i]?.t ?? 0);
-    const d = Math.abs(ft - target);
-    if (d < bestDist) {
-      bestDist = d;
-      bestIdx = i;
-    }
+  let low = 0;
+  let high = capturedFrames.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (Number(capturedFrames[mid]?.t ?? 0) < target) low = mid + 1;
+    else high = mid;
   }
-  return bestIdx;
+  if (low === 0) return 0;
+  if (low === capturedFrames.length) return capturedFrames.length - 1;
+  const before = Number(capturedFrames[low - 1]?.t ?? 0);
+  const after = Number(capturedFrames[low]?.t ?? 0);
+  return target - before <= after - target ? low - 1 : low;
 }
 
 export function buildManualFlagStorageKey(mediaName = '') {

@@ -8,6 +8,10 @@ import {
 import {
   decideCaptureRoute, createMediaPipeController, describeMediaPipeStatus, engineRunLabel,
 } from '../frontend/engine_select.js';
+import {
+  applyVrmFingerPose, fingerFlexionsFromLandmarks, mapHandLandmarksToActors, prepareVrmFingerRig,
+} from '../frontend/retarget/vrm_fingers.js';
+import * as THREE from '../vendor/three/build/three.module.js';
 
 const HEALTH_OK = {
   mediapipe_local: {
@@ -18,6 +22,12 @@ const HEALTH_OK = {
   },
 };
 const HEALTH_MISSING = { mediapipe_local: { available: false, reason: 'local_assets_missing' } };
+const HEALTH_WITH_HAND = {
+  mediapipe_local: {
+    ...HEALTH_OK.mediapipe_local,
+    hand_model_url: '/vendor/mediapipe/hand_landmarker.task',
+  },
+};
 
 // fetch giả cho HEAD: mặc định mọi file 200 với MIME đúng; override theo đuôi URL.
 function fakeFetch(overrides = {}) {
@@ -37,7 +47,7 @@ function fakeFetch(overrides = {}) {
 }
 
 // Module MediaPipe giả: tùy chọn hỏng ở từng bước.
-function fakeVision({ wasmThrows = null, gpuThrows = null, cpuThrows = null } = {}) {
+function fakeVision({ wasmThrows = null, gpuThrows = null, cpuThrows = null, handThrows = null } = {}) {
   const created = [];
   return {
     created,
@@ -49,6 +59,14 @@ function fakeVision({ wasmThrows = null, gpuThrows = null, cpuThrows = null } = 
           if (dlg === 'GPU' && gpuThrows) throw new Error(gpuThrows);
           if (dlg === 'CPU' && cpuThrows) throw new Error(cpuThrows);
           const lm = { delegate: dlg, closed: false, close() { this.closed = true; }, detectForVideo: () => ({ worldLandmarks: [[]], landmarks: [[]] }) };
+          created.push(lm);
+          return lm;
+        },
+      },
+      HandLandmarker: {
+        createFromOptions: async (_fs, opts) => {
+          if (handThrows) throw new Error(handThrows);
+          const lm = { delegate: opts.baseOptions.delegate, closed: false, close() { this.closed = true; }, detectForVideo: () => ({ landmarks: [], worldLandmarks: [] }) };
           created.push(lm);
           return lm;
         },
@@ -149,6 +167,33 @@ test('E2: GPU delegate fails but CPU succeeds -> ready on CPU, GPU error kept; b
   assert.equal(gpu.delegate, 'GPU');
 });
 
+test('Hand Landmarker is optional and its initialization failure does not disable pose tracking', async () => {
+  const missing = await initOfflineMediaPipe(2, HEALTH_WITH_HAND, {
+    fetch: fakeFetch({ 'hand_landmarker.task': { status: 404 } }),
+    importModule: async () => fakeVision().mod,
+  });
+  assert.equal(missing.available, true);
+  assert.equal(missing.handLandmarker, null);
+  assert.match(missing.handWarning, /Thiếu model bàn tay/);
+  assert.match(describeMediaPipeStatus({ state: 'ready', ...missing }).text, /Thiếu model bàn tay/);
+
+  const ready = await initOfflineMediaPipe(2, HEALTH_WITH_HAND, {
+    fetch: fakeFetch(),
+    importModule: async () => fakeVision().mod,
+  });
+  assert.equal(ready.available, true);
+  assert.equal(ready.handLandmarker.delegate, 'GPU');
+
+  const initFailed = await initOfflineMediaPipe(2, HEALTH_WITH_HAND, {
+    fetch: fakeFetch(),
+    importModule: async () => fakeVision({ handThrows: 'hand GPU unavailable' }).mod,
+  });
+  assert.equal(initFailed.available, true);
+  assert.ok(initFailed.landmarker);
+  assert.equal(initFailed.handLandmarker, null);
+  assert.match(initFailed.handWarning, /hand GPU unavailable/);
+});
+
 test('E2: controller shows loading -> ready, dedupes concurrent init, keeps landmarker null until ready', async () => {
   const states = [];
   let calls = 0;
@@ -170,12 +215,30 @@ test('E2: controller shows loading -> ready, dedupes concurrent init, keeps land
   assert.equal(ctl.landmarker, lm);
 });
 
+test('controller exposes and closes its optional hand detector', async () => {
+  const pose = { closed: false, close() { this.closed = true; } };
+  const hands = { closed: false, close() { this.closed = true; } };
+  const ctl = createMediaPipeController({
+    initFn: async () => ({ available: true, landmarker: pose, handLandmarker: hands, delegate: 'GPU' }),
+  });
+  await ctl.init(2);
+  assert.equal(ctl.handLandmarker, hands);
+  assert.match(describeMediaPipeStatus(ctl.state).text, /nhận dạng bàn tay/);
+  await ctl.init(4);
+  assert.equal(pose.closed, true);
+  assert.equal(hands.closed, true);
+});
+
 test('E2: changing maxPoses mid-init: stale result is closed and cannot overwrite the newer state', async () => {
   const gates = {};
   const made = {};
   const ctl = createMediaPipeController({
     initFn: (n) => new Promise((resolve) => {
-      gates[n] = () => { made[n] = { n, closed: false, close() { this.closed = true; } }; resolve({ available: true, landmarker: made[n], delegate: 'GPU' }); };
+      gates[n] = () => {
+        made[n] = { n, closed: false, close() { this.closed = true; } };
+        made[`hand-${n}`] = { n, closed: false, close() { this.closed = true; } };
+        resolve({ available: true, landmarker: made[n], handLandmarker: made[`hand-${n}`], delegate: 'GPU' });
+      };
     }),
     logger: { warn() {} },
   });
@@ -188,6 +251,7 @@ test('E2: changing maxPoses mid-init: stale result is closed and cannot overwrit
   assert.equal(ctl.state.maxPoses, 4);
   assert.equal(ctl.landmarker, made[4]);
   assert.equal(made[2].closed, true, 'late landmarker from the old init must be closed');
+  assert.equal(made['hand-2'].closed, true, 'late hand landmarker from the old init must be closed');
 });
 
 test('E2: init error -> error state with reason; retry forces a new probe', async () => {
@@ -217,6 +281,74 @@ test('E3: browser asset check reports network errors and missing files', async (
   assert.equal(r.ok, false);
   assert.equal(r.missing[0].url, '/b.task');
   assert.match(r.missing[0].detail, /ERR_FAILED/);
+});
+
+function handPoints({ curled = false } = {}) {
+  const points = Array.from({ length: 21 }, () => ({ x: 0, y: 0, z: 0 }));
+  const coordinates = {
+    0: [0, 0, 0], 1: [-0.5, -0.5, 0], 2: [-0.9, -0.8, 0], 3: [-1.1, -1.1, 0], 4: [-1.3, -1.4, 0],
+    5: [-1, 1, 0], 6: [-1, 2, 0], 7: curled ? [-0.2, 2.2, 0] : [-1, 3, 0], 8: curled ? [0.5, 2.4, 0] : [-1, 4, 0],
+    9: [0, 1.1, 0], 10: [0, 2.1, 0], 11: [0, 3.1, 0], 12: [0, 4.1, 0],
+    13: [1, 1, 0], 14: [1, 2, 0], 15: [1, 3, 0], 16: [1, 4, 0],
+    17: [2, 0.9, 0], 18: [2, 1.9, 0], 19: [2, 2.9, 0], 20: [2, 3.9, 0],
+  };
+  for (const [index, [x, y, z]] of Object.entries(coordinates)) points[Number(index)] = { x, y, z };
+  return points;
+}
+
+test('finger flexion tracks curled joints and associates hands to the nearest pose wrist', () => {
+  const open = fingerFlexionsFromLandmarks(handPoints());
+  const curled = fingerFlexionsFromLandmarks(handPoints({ curled: true }));
+  assert.ok(open && curled);
+  assert.ok(Math.abs(curled.index[1]) > Math.abs(open.index[1]) + 0.5);
+
+  const poseLandmarks = Array.from({ length: 17 }, () => ({ x: 0.5, y: 0.5, visibility: 1 }));
+  poseLandmarks[15] = { x: 0.3, y: 0.5, visibility: 1 };
+  poseLandmarks[16] = { x: 0.7, y: 0.5, visibility: 1 };
+  const mapped = mapHandLandmarksToActors({
+    landmarks: [[{ x: 0.31, y: 0.51 }]],
+    worldLandmarks: [handPoints({ curled: true })],
+  }, [{ slot: 2, lm2d: poseLandmarks }]);
+  assert.ok(mapped[2].left);
+  assert.equal(mapped[2].right, null);
+});
+
+test('VRM finger rig applies flexion locally and restores rest pose for an open finger', () => {
+  const root = new THREE.Group();
+  const hand = new THREE.Bone();
+  root.add(hand);
+  const index = new THREE.Bone();
+  index.position.set(-0.1, 0.1, 0);
+  hand.add(index);
+  const indexMid = new THREE.Bone();
+  indexMid.position.y = 0.1;
+  index.add(indexMid);
+  const indexTip = new THREE.Bone();
+  indexTip.position.y = 0.1;
+  indexMid.add(indexTip);
+  const middle = new THREE.Bone();
+  middle.position.set(0, 0.12, 0);
+  hand.add(middle);
+  const little = new THREE.Bone();
+  little.position.set(0.1, 0.1, 0);
+  hand.add(little);
+  const nodes = {
+    leftHand: hand,
+    leftIndexProximal: index,
+    leftIndexIntermediate: indexMid,
+    leftIndexDistal: indexTip,
+    leftMiddleProximal: middle,
+    leftLittleProximal: little,
+  };
+  const actor = { vrm: { humanoid: { getNormalizedBoneNode: (name) => nodes[name] || null } } };
+  root.updateMatrixWorld(true);
+  prepareVrmFingerRig(actor);
+  const rest = index.quaternion.clone();
+  actor.vrmFingerPose = { left: { index: [0.6, 0, 0] } };
+  applyVrmFingerPose(actor, actor.vrmFingerPose);
+  assert.ok(index.quaternion.angleTo(rest) > 0.5);
+  applyVrmFingerPose(actor, { left: { index: [0, 0, 0] } });
+  assert.ok(index.quaternion.angleTo(rest) < 1e-5);
 });
 
 // Video giả: tùy chọn không bao giờ phát 'seeked' / không tới được thời điểm đích.

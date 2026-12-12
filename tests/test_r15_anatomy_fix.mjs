@@ -43,6 +43,22 @@ test('Fix 1: Elbows and knees become strict 1-DOF X-hinges (Y=0, Z=0) on real go
   assert.ok(Math.abs(eKnee.z) < 1e-5, `Expected knee Z=0, got ${eKnee.z}`);
 });
 
+test('Fix 1: left and right elbows use side-matched upper-arm twist', () => {
+  const qUA = new THREE.Quaternion();
+  const makeElbow = (side) => {
+    const qLA = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(side === 'L' ? 1.15 : 1.15, -0.35, 0.22, 'XYZ')
+    );
+    return enforceOneDofHinge(qUA, qLA, false, null, side);
+  };
+
+  const left = makeElbow('L');
+  const right = makeElbow('R');
+  assert.ok(Number.isFinite(left.phi) && Number.isFinite(right.phi));
+  assert.ok(left.qLower.angleTo(right.qLower) < 1e-6,
+    'Left/right distal hinge projection should keep the same strict 1-DOF lower-arm bend');
+});
+
 test('Fix 2: Front-facing arm -Z depth flip (t=5.60s) is corrected forward (+Z)', () => {
   const qUpperWorld = new THREE.Quaternion(); // Facing camera (+Z)
   // Real goiloi t=5.60s: lua = [2.291, 0.951, 0.194] -> swings behind back (-Z)

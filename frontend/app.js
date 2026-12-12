@@ -5,8 +5,21 @@ import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { VRMLoaderPlugin } from '@pixiv/three-vrm';
 import { humanizeActorArms } from './solvers/arm_humanize.js';
 import { JOINT_KEYS, computeScapulaFollow } from './solvers/rig_solver.js';
+import {
+  cloneVrmScene,
+  isVrmAsset,
+  prepareVrmRetarget,
+  resetVrmSecondaryAnimation,
+  setVrmSkeletonVisible,
+  syncVrmRetarget,
+} from './retarget/vrm_retarget.js';
+import {
+  createVrmColliderHelpers,
+  setVrmColliderHelpersVisible,
+} from './retarget/vrm_colliders.js';
 import {
   getOneEuroParams,
   attachRigHierarchy19,
@@ -25,6 +38,7 @@ import { syncActorsConfidenceOverlay, toggleLimbOverrideInShot, swapActorIdsInSh
 import { segmentFramesIntoShots } from './solvers/shot_framing.js';
 import { initOfflineMediaPipe, runOfflineMediaPipeVideoPass } from './mediapipe_offline.js';
 import { createMediaPipeController, decideCaptureRoute, describeMediaPipeStatus, engineRunLabel } from './engine_select.js';
+import { mapHandLandmarksToActors } from './retarget/vrm_fingers.js';
 import { fuseMultiEngineSequences } from './solvers/multi_engine_fusion.js';
 import {
   findNearestFrameIndex,
@@ -36,6 +50,7 @@ import {
   mergeAuditAndManualFlags,
   formatFusionPassStatus,
 } from './manual_qa_flags.js';
+import { generateBlenderSkirtPhysicsScript } from './exporters/skirt_physics.js';
 
 
 
@@ -55,6 +70,8 @@ const el = {
   threeContainer: document.getElementById('threeContainer'),
   shortsGuide: document.getElementById('shortsGuide'),
   btnSelectVideo: document.getElementById('btnSelectVideo'),
+  btnWebcam: document.getElementById('btnWebcam'),
+  btnUpperBodyMode: document.getElementById('btnUpperBodyMode'),
   selEngine: document.getElementById('selEngine'),
   mpEngineStatus: document.getElementById('mpEngineStatus'),
   btnMpRetry: document.getElementById('btnMpRetry'),
@@ -72,6 +89,10 @@ const el = {
   btnLoadAsset: document.getElementById('btnLoadAsset'),
   assetInput: document.getElementById('assetInput'),
   chkShowBones: document.getElementById('chkShowBones'),
+  chkVrmBoneLimits: document.getElementById('chkVrmBoneLimits'),
+  btnVrmResetPose: document.getElementById('btnVrmResetPose'),
+  chkShowColliders: document.getElementById('chkShowColliders'),
+  vrmColliderStatus: document.getElementById('vrmColliderStatus'),
   btnPlayPause: document.getElementById('btnPlayPause'),
   btnCapture: document.getElementById('btnCapture'),
   btnOpenBlender: document.getElementById('btnOpenBlender'),
@@ -127,6 +148,32 @@ const el = {
   btnAddManualFlag: document.getElementById('btnAddManualFlag'),
   btnClearManualFlags: document.getElementById('btnClearManualFlags'),
   fusionPassBadge: document.getElementById('fusionPassBadge'),
+  chkDressBlendshape: document.getElementById('chkDressBlendshape'),
+  chkDressFk: document.getElementById('chkDressFk'),
+  chkDressExtreme: document.getElementById('chkDressExtreme'),
+  chkDressCage: document.getElementById('chkDressCage'),
+  chkDressFinalTest: document.getElementById('chkDressFinalTest'),
+  chkDressParams: document.getElementById('chkDressParams'),
+  dressColliderX: document.getElementById('dressColliderX'),
+  dressColliderY: document.getElementById('dressColliderY'),
+  dressColliderZ: document.getElementById('dressColliderZ'),
+  dressStiffness: document.getElementById('dressStiffness'),
+  dressStiffnessVal: document.getElementById('dressStiffnessVal'),
+  dressAcceptanceNote: document.getElementById('dressAcceptanceNote'),
+  btnDressFlagFrame: document.getElementById('btnDressFlagFrame'),
+  btnDressSaveAcceptance: document.getElementById('btnDressSaveAcceptance'),
+  dressAcceptanceStatus: document.getElementById('dressAcceptanceStatus'),
+  vrmPosePreset: document.getElementById('vrmPosePreset'),
+  btnApplyVrmPose: document.getElementById('btnApplyVrmPose'),
+  btnCaptureVrmViews: document.getElementById('btnCaptureVrmViews'),
+  vrmLimitHead: document.getElementById('vrmLimitHead'),
+  vrmLimitArm: document.getElementById('vrmLimitArm'),
+  vrmLimitKnee: document.getElementById('vrmLimitKnee'),
+  vrmPoseDefectNote: document.getElementById('vrmPoseDefectNote'),
+  vrmTestModel: document.getElementById('vrmTestModel'),
+  btnSaveVrmPoseLog: document.getElementById('btnSaveVrmPoseLog'),
+  btnExportVrmWeightNotes: document.getElementById('btnExportVrmWeightNotes'),
+  vrmPoseTestStatus: document.getElementById('vrmPoseTestStatus'),
 
   btnKfPrev: document.getElementById('btnKfPrev'),
   btnKfNext: document.getElementById('btnKfNext'),
@@ -157,6 +204,9 @@ const el = {
   btnToolRotate: document.getElementById('btnToolRotate'),
   btnToolReset: document.getElementById('btnToolReset'),
   btnToolUndo: document.getElementById('btnToolUndo'),
+  selSkirtPhysicsProfile: document.getElementById('selSkirtPhysicsProfile'),
+  btnExportSkirtPhysics: document.getElementById('btnExportSkirtPhysics'),
+  skirtPhysicsStatus: document.getElementById('skirtPhysicsStatus'),
 };
 
 const ctx = el.overlayCanvas.getContext('2d');
@@ -168,6 +218,9 @@ const ACTOR_SHIRT_HEX = [0xC82B22, 0x1B4332, 0x2563EB, 0x9A5B13];
 
 
 let poseLandmarker = null; // đồng bộ từ mpController (chỉ khác null khi landmarker đã khởi tạo xong)
+let handLandmarker = null;
+let lastHandResult = null;
+let lastHandDetectionMs = -Infinity;
 let lastEngineRun = null; // engine thực sự chạy ở lần quét gần nhất: { engine, delegate?, fallbackFrom?, mpPass? }
 let isCapturing = false;
 let capturedFrames = [];
@@ -175,10 +228,21 @@ let lastVideoTime = -1;
 let currentVideoName = 'scene_01';
 let currentMediaFile = null;
 let currentMediaKind = 'video';
+let liveCameraStream = null;
+let isLiveCameraActive = false;
+let isLiveCameraStarting = false;
+let liveCameraStartMs = 0;
+let liveLastStoredSec = -Infinity;
+let liveCameraPreviousEngine = null;
+let liveVideoFrameAvailable = false;
+let liveVideoFrameCallbackId = null;
+let upperBodyOnlyMode = false;
 let rtmPlaybackSeq = [];
 let isPlayingRtm = false;
 let isScanningRtm = false;
 let rtmPlayStartMs = 0;
+let vrmPhysicsAccumulator = 0;
+let vrmPhysicsLastMs = performance.now();
 let loadedRobloxAsset = null;
 let loadedSceneSet = null;
 let diagSnapshots = [];
@@ -192,6 +256,7 @@ let serverEngineLabel = 'RTMW3D-X · GPU DirectML';
 let lastVideoScrubT = -1;
 let activeZScale = 0.92;
 let lastImportedSmplFrames = null;
+const DRESS_ACCEPTANCE_KEY = 'mocap_dress_acceptance_v1';
 
 const moodSampleCanvas = document.createElement('canvas');
 moodSampleCanvas.width = 32;
@@ -227,7 +292,7 @@ camera.position.set(1.35, 2.05, 4.35);
 
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -252,6 +317,15 @@ function describeRenderGpu(gl) {
 const RENDER_GPU = (() => {
   try { return describeRenderGpu(renderer.getContext()); } catch { return null; }
 })();
+if (RENDER_GPU) {
+  const pixelRatio = RENDER_GPU.software
+    ? 1
+    : RENDER_GPU.integrated
+      ? Math.min(window.devicePixelRatio || 1, 1.25)
+      : Math.min(window.devicePixelRatio || 1, 1.5);
+  renderer.setPixelRatio(pixelRatio);
+  renderer.shadowMap.enabled = !RENDER_GPU.software;
+}
 if (RENDER_GPU && el.gpuBadge) {
   const fixHint = 'Vào Windows Settings → System → Display → Graphics, thêm Chrome/Edge, chọn High performance, rồi tắt hẳn và mở lại trình duyệt.';
   el.gpuBadge.textContent = `GPU 3D: ${RENDER_GPU.name}`;
@@ -274,12 +348,18 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.set(0, 1.15, 0);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
+controls.mouseButtons.MIDDLE = THREE.MOUSE.ROTATE;
+controls.mouseButtons.RIGHT = THREE.MOUSE.PAN;
+controls.addEventListener('start', () => {
+  el.chkAutoCam.checked = false;
+});
 controls.update();
 
 const keyLight = new THREE.DirectionalLight(0xFFF7EB, 2.1);
 keyLight.position.set(4, 7, 5);
 keyLight.castShadow = true;
-keyLight.shadow.mapSize.set(1024, 1024);
+const shadowMapSize = RENDER_GPU?.integrated ? 512 : 1024;
+keyLight.shadow.mapSize.set(shadowMapSize, shadowMapSize);
 scene.add(keyLight);
 
 const fillLight = new THREE.DirectionalLight(0xDCEBFF, 0.9);
@@ -526,9 +606,66 @@ function createR15Actor(slotIndex) {
 
 const actors = Array.from({ length: MAX_SLOTS }, (_, i) => createR15Actor(i));
 
+const VRM_BONE_LIMITS_KEY = 'mocap_vrm_bone_limits_v1';
+try {
+  const savedBoneLimits = localStorage.getItem(VRM_BONE_LIMITS_KEY);
+  if (savedBoneLimits !== null) el.chkVrmBoneLimits.checked = savedBoneLimits === 'true';
+} catch {}
+for (const actor of actors) actor.vrmBoneLimitsEnabled = el.chkVrmBoneLimits.checked;
+el.chkVrmBoneLimits.addEventListener('change', () => {
+  const enabled = el.chkVrmBoneLimits.checked;
+  for (const actor of actors) actor.vrmBoneLimitsEnabled = enabled;
+  try {
+    localStorage.setItem(VRM_BONE_LIMITS_KEY, String(enabled));
+  } catch {}
+  markSceneDirty();
+});
+
+function resetVrmPhysicsToCurrentPose() {
+  for (const actor of actors) {
+    if (!actor.isVrmAsset) continue;
+    resetVrmSecondaryAnimation(actor);
+  }
+  vrmPhysicsAccumulator = 0;
+  vrmPhysicsLastMs = performance.now();
+  markSceneDirty();
+}
+
+el.btnVrmResetPose.addEventListener('click', () => {
+  isPlayingRtm = false;
+  if (currentMediaKind === 'video' && el.refVideo && !el.refVideo.paused) {
+    el.refVideo.pause();
+    lastVideoScrubT = el.refVideo.currentTime;
+  }
+  const vrmActors = actors.filter((actor) =>
+    actor.isVrmAsset &&
+    Object.keys(actor.riggedAssetBoneMap || {}).length > 0 &&
+    typeof actor.vrm?.humanoid?.resetNormalizedPose === 'function'
+  );
+  if (vrmActors.length === 0) {
+    el.logLine.textContent = 'Chưa có nhân vật VRM để reset về T-Pose.';
+    return;
+  }
+  for (const actor of vrmActors) {
+    actor.vrm.humanoid.resetNormalizedPose();
+    actor.vrmPoseReset = true;
+  }
+  markSceneDirty();
+  el.logLine.textContent = `Đã reset ${vrmActors.length} nhân vật VRM về pose gốc.`;
+});
+
 el.chkShowBones.addEventListener('change', () => {
   const vis = el.chkShowBones.checked;
-  for (const bg of boneOverlayMeshes) bg.visible = vis;
+  for (const bg of boneOverlayMeshes) {
+    bg.visible = vis && !(bg.userData?.vrmHidden === true);
+  }
+  for (const actor of actors) setVrmSkeletonVisible(actor, vis && actor.isVrmAsset);
+});
+el.chkShowColliders.addEventListener('change', () => {
+  for (const actor of actors) {
+    setVrmColliderHelpersVisible(actor.vrmColliderHelpers, el.chkShowColliders.checked);
+  }
+  markSceneDirty();
 });
 
 function resizeThree() {
@@ -551,6 +688,9 @@ const mpController = createMediaPipeController({
   initFn: initOfflineMediaPipe,
   onChange: (st) => {
     poseLandmarker = st.landmarker || null;
+    handLandmarker = st.handLandmarker || null;
+    lastHandResult = null;
+    lastHandDetectionMs = -Infinity;
     renderMediaPipeStatus(st);
     updateFusionPassBadge();
   },
@@ -776,14 +916,23 @@ function processMultiPoseResult(result, opts = {}) {
     snapInstant,
     isCut: Boolean(opts.isCut),
     zScale: activeZScale,
+    extremityRollBlend: actors.some((actor) => actor?.isVrmAsset) ? 1 : 0,
+    trackInFrameArms: isLiveCameraActive,
+    wristRollBlend: isLiveCameraActive ? 1 : undefined,
     footLockIk,
     oneEuro,
     tOverride: opts.tOverride,
     fps: opts.fps,
+    upperBodyOnly: isLiveCameraActive && upperBodyOnlyMode,
   });
   if (!solved || !solved.solvedMeta.length) return null;
 
   const { solvedMeta, actorSnapshots, avgConf } = solved;
+  const fingerPoseByActor = opts.handResult ? mapHandLandmarksToActors(opts.handResult, solvedMeta) : {};
+  for (const snap of actorSnapshots) {
+    snap.fingerPose = fingerPoseByActor[snap.id] || null;
+    if (actors[snap.id]) actors[snap.id].vrmFingerPose = snap.fingerPose;
+  }
 
 
   if (!isSmpl && solvedMeta.length > 1) {
@@ -913,6 +1062,10 @@ function processMultiPoseResult(result, opts = {}) {
   const hasIdAmbiguous = solvedMeta.some((m) => Boolean(m.idAmbiguous));
   const primaryConf = actors[solvedMeta[0]?.slot]?.groupConfidence || null;
   const tNow = opts.tOverride !== undefined ? Number(opts.tOverride.toFixed(3)) : Number((el.refVideo.currentTime || 0).toFixed(3));
+  for (const actor of actors) {
+    actor.vrmPoseReset = false;
+    syncVrmRetarget(actor);
+  }
   const frameOut = {
     t: tNow,
     cut: Boolean(opts.isCut),
@@ -1108,7 +1261,7 @@ async function captureSideBySideSnapshot(tSec, previewUrl = null, solvedMeta = n
     if (previewUrl) {
       mediaEl = await loadImgPromise(previewUrl);
       if (mediaEl) { mw = mediaEl.naturalWidth || 480; mh = mediaEl.naturalHeight || 270; }
-    } else if (currentMediaKind === 'video' && el.refVideo.readyState >= 2) {
+    } else if (currentMediaKind === 'video' && currentMediaFile && el.refVideo.readyState >= 2) {
       if (Math.abs(el.refVideo.currentTime - tSec) > 0.03 && Number.isFinite(el.refVideo.duration)) {
         await new Promise((resolve) => {
           let done = false;
@@ -1259,6 +1412,47 @@ async function syncToRobloxBridge() {
 
 
 const tmpQ = new THREE.Quaternion();
+let lastKfEditorSyncIdx = -1;
+
+function findFrameAtOrBefore(frames, tSec) {
+  let low = 0;
+  let high = frames.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (Number(frames[mid]?.t ?? 0) <= tSec) low = mid + 1;
+    else high = mid;
+  }
+  return Math.max(0, low - 1);
+}
+
+function blendFingerPoses(pose0, pose1, amount) {
+  if (!pose0) return pose1 || null;
+  if (!pose1) return pose0;
+  const blended = {};
+  for (const side of ['left', 'right']) {
+    const side0 = pose0[side];
+    const side1 = pose1[side];
+    if (!side0) {
+      blended[side] = side1 || null;
+      continue;
+    }
+    if (!side1) {
+      blended[side] = side0;
+      continue;
+    }
+    blended[side] = {};
+    for (const digit of Object.keys(side0)) {
+      const joints0 = side0[digit] || [];
+      const joints1 = side1[digit] || [];
+      blended[side][digit] = joints0.map((value, index) => (
+        Number.isFinite(value) && Number.isFinite(joints1[index])
+          ? lerp(value, joints1[index], amount)
+          : value
+      ));
+    }
+  }
+  return blended;
+}
 
 function renderInterpolatedRtmFrame(tSec) {
   const n = rtmPlaybackSeq.length;
@@ -1267,11 +1461,7 @@ function renderInterpolatedRtmFrame(tSec) {
     kfCurrentIdx = findNearestFrameIndex(capturedFrames, tSec);
     timelinePlayheadSec = tSec;
   }
-  let i0 = 0;
-  for (let i = 0; i < n; i++) {
-    if (rtmPlaybackSeq[i].t <= tSec) i0 = i;
-    else break;
-  }
+  const i0 = findFrameAtOrBefore(rtmPlaybackSeq, tSec);
   const f0 = rtmPlaybackSeq[i0];
   const f1 = i0 + 1 < n ? rtmPlaybackSeq[i0 + 1] : null;
 
@@ -1281,7 +1471,7 @@ function renderInterpolatedRtmFrame(tSec) {
 
   const gap = f1 ? (f1.t - f0.t) : 99;
 
-  const canBlend = Boolean(f1 && !f1.cut && gap > 0.001 && gap <= 0.05 && tSec >= f0.t);
+  const canBlend = Boolean(f1 && !f1.cut && gap > 0.001 && tSec >= f0.t);
   const u = canBlend ? clamp((tSec - f0.t) / gap, 0, 1) : 0;
 
 
@@ -1314,15 +1504,17 @@ function renderInterpolatedRtmFrame(tSec) {
     const footLockOn = el.chkFootLockIk ? el.chkFootLockIk.checked : true;
     const planted = (a) => Boolean(footLockOn && a?.footLock && (a.footLock.contactL || a.footLock.contactR) && (a.footLock.blend ?? 1) > 0.45);
     const holdFeet = Boolean(a1 && planted(a0) && planted(a1));
-    const slide = holdFeet ? u * 0.12 : u;
+    const slide = u;
     rig.root.position.set(
       lerp(p0[0], p1[0], slide),
-      actors[s].baseRootY + (holdFeet ? Math.min(p0[1], p1[1]) : lerp(p0[1], p1[1], u)),
+      actors[s].baseRootY + lerp(p0[1], p1[1], u),
       lerp(p0[2], p1[2], slide)
     );
     rig.root.visible = true;
     actors[s].active = true;
     if (a0.groupConfidence) actors[s].groupConfidence = a0.groupConfidence;
+    actors[s].vrmFingerPose = blendFingerPoses(a0.fingerPose, a1?.fingerPose, u);
+    actors[s].vrmPoseReset = false;
   }
   if (el.chkConfOverlay?.checked) {
     syncActorsConfidenceOverlay(actors, true);
@@ -1353,20 +1545,34 @@ function renderInterpolatedRtmFrame(tSec) {
   if (capturedFrames.length > 0 && typeof syncKfEditorFromFrame === 'function') {
     let syncIdx = i0;
     if (!capturedFrames[syncIdx] || Math.abs((Number(capturedFrames[syncIdx].t) || 0) - (Number(f0.t) || 0)) > 1e-4) {
-      let bestD = Infinity;
-      for (let i = 0; i < capturedFrames.length; i++) {
-        const d = Math.abs((Number(capturedFrames[i].t) || 0) - tSec);
-        if (d < bestD) { bestD = d; syncIdx = i; }
-      }
+      syncIdx = findNearestFrameIndex(capturedFrames, tSec);
     }
-    syncKfEditorFromFrame(syncIdx, tSec);
+    if (syncIdx !== lastKfEditorSyncIdx) {
+      lastKfEditorSyncIdx = syncIdx;
+      syncKfEditorFromFrame(syncIdx, tSec);
+    }
   }
   if (typeof markSceneDirty === 'function') markSceneDirty();
 }
 
+function scheduleLiveVideoFrame(stream) {
+  if (typeof el.refVideo.requestVideoFrameCallback !== 'function') return;
+  liveVideoFrameCallbackId = el.refVideo.requestVideoFrameCallback(() => {
+    liveVideoFrameCallbackId = null;
+    if (!isLiveCameraActive || liveCameraStream !== stream) return;
+    liveVideoFrameAvailable = true;
+    scheduleLiveVideoFrame(stream);
+  });
+}
+
 function animateLoop() {
   requestAnimationFrame(animateLoop);
-  if (!isScanningRtm && rtmPlaybackSeq.length > 0 && (el.selEngine.value === 'auto_fusion' || el.selEngine.value === 'rtmw3d' || el.selEngine.value === 'cinema_smpl' || !poseLandmarker)) {
+  const liveFrameReady = isLiveCameraActive
+    ? (typeof el.refVideo.requestVideoFrameCallback === 'function'
+      ? liveVideoFrameAvailable
+      : el.refVideo.currentTime !== lastVideoTime)
+    : el.refVideo.currentTime !== lastVideoTime;
+  if (!isScanningRtm && rtmPlaybackSeq.length > 0 && (el.selEngine.value === 'auto_fusion' || el.selEngine.value === 'rtmw3d' || el.selEngine.value === 'cinema_smpl' || !poseLandmarker || !isLiveCameraActive)) {
     if (rtmPlaybackSeq.length === 1) {
       if (isPlayingRtm) {
         renderInterpolatedRtmFrame(rtmPlaybackSeq[0].t);
@@ -1393,21 +1599,76 @@ function animateLoop() {
     el.refVideo.readyState >= 2 &&
     !el.refVideo.paused &&
     !el.refVideo.ended &&
-    el.refVideo.currentTime !== lastVideoTime
+    liveFrameReady
   ) {
+    const frameNowMs = performance.now();
     lastVideoTime = el.refVideo.currentTime;
-    const res = poseLandmarker.detectForVideo(el.refVideo, performance.now());
-    const frameData = processMultiPoseResult(res);
+    if (isLiveCameraActive) {
+      liveVideoFrameAvailable = false;
+      if (handLandmarker && frameNowMs - lastHandDetectionMs >= 100) {
+        lastHandDetectionMs = frameNowMs;
+        try {
+          lastHandResult = handLandmarker.detectForVideo(el.refVideo, frameNowMs);
+        } catch (err) {
+          console.warn('[MediaPipe] Hand Landmarker detectForVideo() lỗi:', err);
+          try { handLandmarker.close(); } catch (closeErr) {
+            console.warn('[MediaPipe] Không đóng được Hand Landmarker sau lỗi:', closeErr);
+          }
+          handLandmarker = null;
+          renderMediaPipeStatus({
+            ...mpController.state,
+            handLandmarker: null,
+            handWarning: `Lỗi nhận dạng bàn tay: ${String(err?.message || err)}`,
+          });
+        }
+      }
+    }
+    const res = poseLandmarker.detectForVideo(el.refVideo, frameNowMs);
+    const liveElapsedSec = Math.max(0, (frameNowMs - liveCameraStartMs) / 1000);
+    const isFirstLiveFrame = isLiveCameraActive && capturedFrames.length === 0;
+    const frameData = processMultiPoseResult(res, isLiveCameraActive ? {
+      tOverride: liveElapsedSec,
+      snapInstant: isFirstLiveFrame,
+      isCut: isFirstLiveFrame,
+      handResult: lastHandResult,
+    } : {});
 
-    if (isCapturing && frameData) {
+    const shouldStoreLiveFrame = !isLiveCameraActive ||
+      liveElapsedSec - liveLastStoredSec >= 1 / Math.max(1, Number(el.selScanFps.value) || 12);
+    if (isCapturing && frameData && shouldStoreLiveFrame) {
       capturedFrames.push(frameData);
+      if (isLiveCameraActive) {
+        liveLastStoredSec = liveElapsedSec;
+        rtmPlaybackSeq.push({
+          t: frameData.t,
+          cut: frameData.cut,
+          actors: frameData.actors,
+          cam: frameData.cam,
+          solvedMeta: frameData.solvedMeta,
+        });
+      }
       el.mFrames.textContent = String(capturedFrames.length);
-      const pct = el.refVideo.duration ? Math.min(100, (el.refVideo.currentTime / el.refVideo.duration) * 100) : 0;
-      el.progressFill.style.width = `${pct.toFixed(1)}%`;
-      el.logLine.textContent = `Đang quét ${frameData.actors.length} nhân vật (frame ${capturedFrames.length})...`;
+      if (isLiveCameraActive) {
+        const meta = frameData.solvedMeta?.[0];
+        const armPoints = meta?.lm2d ? [11, 12, 13, 14, 15, 16] : [];
+        const armsVisible = armPoints.length > 0 && armPoints.every((idx) => (meta.lm2d[idx]?.visibility ?? 0) >= 0.34);
+        const framingHint = !upperBodyOnlyMode && !meta?.hasHips
+          ? ' · lùi xa để thấy hông/bụng'
+          : !upperBodyOnlyMode && !meta?.hasFeet
+            ? ' · lùi xa để thấy chân/bàn chân'
+            : !armsVisible
+              ? ' · giữ vai, khuỷu và cổ tay trong khung'
+              : '';
+        const modeLabel = upperBodyOnlyMode ? ' · nửa người' : '';
+        el.logLine.textContent = `Webcam trực tiếp${modeLabel} · ${frameData.actors.length} người · ${capturedFrames.length} pose · ${liveElapsedSec.toFixed(1)} giây${framingHint}`;
+      } else {
+        const pct = el.refVideo.duration ? Math.min(100, (el.refVideo.currentTime / el.refVideo.duration) * 100) : 0;
+        el.progressFill.style.width = `${pct.toFixed(1)}%`;
+        el.logLine.textContent = `Đang quét ${frameData.actors.length} nhân vật (frame ${capturedFrames.length})...`;
+      }
 
       const snapInterval = Math.max(0.6, (el.refVideo.duration || 5) / 5.2);
-      if (diagSnapshots.length < 5 && el.refVideo.currentTime - lastDiagSnapTime >= snapInterval) {
+      if (!isLiveCameraActive && diagSnapshots.length < 5 && el.refVideo.currentTime - lastDiagSnapTime >= snapInterval) {
         lastDiagSnapTime = el.refVideo.currentTime;
         captureSideBySideSnapshot(el.refVideo.currentTime).then((s) => diagSnapshots.push(s));
         if (lastRawResult) diagSampleFrames.push(lastRawResult);
@@ -1420,10 +1681,26 @@ function animateLoop() {
   if (document.hidden) return;
   const isActive = Boolean(isPlayingRtm || isCapturing || (currentMediaKind === 'video' && el.refVideo && !el.refVideo.paused) || sceneDirty);
   const nowMs = performance.now();
+  const rawPhysicsDelta = (nowMs - vrmPhysicsLastMs) / 1000;
+  const cappedPhysicsDelta = clamp(Number.isFinite(rawPhysicsDelta) ? rawPhysicsDelta : 0, 0, 0.05);
+  vrmPhysicsLastMs = nowMs;
+  vrmPhysicsAccumulator += cappedPhysicsDelta;
+  const vrmStep = 1 / 60;
+  let physicsStepped = false;
+  while (vrmPhysicsAccumulator >= vrmStep - 1e-6) {
+    for (const actor of actors) {
+      if (!actor.isVrmAsset) continue;
+      syncVrmRetarget(actor, vrmStep);
+    }
+    vrmPhysicsAccumulator -= vrmStep;
+    physicsStepped = true;
+  }
+  if (physicsStepped) markSceneDirty();
   if (!isActive && nowMs - lastRenderMs < 450) return;
   if (!el.chkAutoCam.checked || (!isPlayingRtm && (el.refVideo.paused || el.refVideo.readyState < 2))) {
     controls.update();
   }
+  for (const actor of actors) syncVrmRetarget(actor, 0);
   renderer.render(scene, camera);
   sceneDirty = false;
   lastRenderMs = nowMs;
@@ -1442,7 +1719,10 @@ animateLoop();
 
 
 function matchRobloxPartToPivot(rig, rawName) {
-  const n = (rawName || '').toLowerCase();
+  const n = (rawName || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (/(?:skirt|dress|cloth|garment|vay|shorts|pants|trousers)/.test(n)) return rig.lowerTorso;
+  if (/(?:hair)/.test(n)) return rig.head;
+  if (/(?:shirt|jacket|coat|blouse|sleeve|ao)/.test(n)) return rig.upperTorso;
   if (n.includes('lowertorso')) return rig.lowerTorso;
   if (n.includes('uppertorso') || n.includes('torso')) return rig.upperTorso;
   if (n.includes('head') || n.includes('hair') || n.includes('hat') || n.includes('face') || n.includes('accessory')) return rig.head;
@@ -1461,11 +1741,37 @@ function matchRobloxPartToPivot(rig, rawName) {
   return null;
 }
 
-function attachRealRobloxObjectToActor(actor, sourceObj, flipFront = false) {
+
+function attachRealRobloxObjectToActor(
+  actor, sourceObj, flipFront = false, vrmSpec = null, vrmNodes = null,
+  vrmExtension = null, springBoneExtension = null, officialVrm = null
+) {
   for (const n of actor.customNodes) { if (n.parent) n.parent.remove(n); }
   actor.customNodes = [];
+  if (actor.vrmSkeletonHelper) {
+    actor.vrmSkeletonHelper.removeFromParent();
+    actor.vrmSkeletonHelper.geometry.dispose();
+    actor.vrmSkeletonHelper.material.dispose();
+    actor.vrmSkeletonHelper = null;
+  }
+  actor.riggedAssetBoneMap = null;
+  actor.riggedAssetRoot = null;
+  actor.vrmFootGroundVertices = null;
+  actor.vrmGroundLiftLocal = null;
+  actor.vrmSecondaryAnimation = null;
+  actor.vrmColliderHelpers = [];
+  actor.vrmSkirtRig = null;
+  actor.vrm = null;
+  actor.vrmPoseReset = false;
+  actor.isVrmAsset = false;
+  actor.vrmSkeletonVisible = false;
+  actor.vrmOfficial = null;
 
-  const rootObj = sourceObj.clone(true);
+  const rootObj = isVrmAsset(vrmSpec, vrmNodes) && !officialVrm
+    ? cloneVrmScene(sourceObj)
+    : isVrmAsset(vrmSpec, vrmNodes)
+      ? sourceObj
+      : sourceObj.clone(true);
   const rig = actor.rig;
   rig.root.position.set(0, 1.00, 0);
   for (const k of Object.keys(actor.quats)) {
@@ -1489,6 +1795,9 @@ function attachRealRobloxObjectToActor(actor, sourceObj, flipFront = false) {
 
   const meshes = [];
   const exactPartBox = {};
+  const skinnedMap = prepareVrmRetarget(
+    actor, rootObj, vrmSpec, vrmNodes, vrmExtension, springBoneExtension, officialVrm
+  );
   rootObj.traverse((child) => {
     if (child.isMesh) {
       child.castShadow = true; child.receiveShadow = true;
@@ -1558,6 +1867,28 @@ function attachRealRobloxObjectToActor(actor, sourceObj, flipFront = false) {
   };
 
   let boundCount = 0;
+  if (skinnedMap && Object.keys(skinnedMap).length > 0) {
+    for (const pm of rig.placeholderMeshes) pm.visible = false;
+    for (const bg of boneOverlayMeshes) {
+      bg.userData.vrmHidden = true;
+      bg.visible = false;
+    }
+    rig.root.attach(rootObj);
+    actor.customNodes.push(rootObj);
+    actor.riggedAssetRoot = rootObj;
+    actor.vrmColliderHelpers = createVrmColliderHelpers(actor.vrmSecondaryAnimation);
+    setVrmColliderHelpersVisible(
+      actor.vrmColliderHelpers,
+      Boolean(el.chkShowColliders?.checked)
+    );
+    scene.add(actor.vrmSkeletonHelper);
+    setVrmSkeletonVisible(actor, Boolean(el.chkShowBones?.checked));
+    syncVrmRetarget(actor);
+    return;
+  }
+  for (const bg of boneOverlayMeshes) {
+    bg.userData.vrmHidden = false;
+  }
   for (const m of meshes) {
     const targetPivot = matchRobloxPartToPivot(rig, m.name) || matchRobloxPartToPivot(rig, m.parent?.name);
     if (targetPivot) { targetPivot.attach(m); actor.customNodes.push(m); boundCount++; }
@@ -1572,9 +1903,62 @@ function attachRealRobloxObjectToActor(actor, sourceObj, flipFront = false) {
   }
 }
 
-function attachRealAssetToAllActors(sourceObj, flipFront = false) {
-  for (const actor of actors) {
-    attachRealRobloxObjectToActor(actor, sourceObj, flipFront);
+function attachRealAssetToAllActors(
+  sourceObj, flipFront = false, vrmSpec = null, vrmNodes = null,
+  vrmExtension = null, springBoneExtension = null, officialVrm = null
+) {
+  for (let index = 0; index < actors.length; index++) {
+    const actor = actors[index];
+    attachRealRobloxObjectToActor(
+      actor, sourceObj, flipFront, vrmSpec, vrmNodes, vrmExtension, springBoneExtension,
+      index === 0 ? officialVrm : null
+    );
+  }
+  updateVrmColliderStatus(actors[0]);
+}
+
+function getVrmMetadata(gltf) {
+  const extensions = gltf.parser?.json?.extensions || {};
+  const vrmExtension = extensions.VRM || extensions.VRMC_vrm || null;
+  return {
+    vrmExtension,
+    springBoneExtension: extensions.VRMC_springBone || null,
+    vrmSpec: vrmExtension?.humanoid || null,
+    vrmNodes: gltf.parser?.json?.nodes || null,
+    officialVrm: gltf.userData?.vrm || null,
+  };
+}
+
+function updateVrmColliderStatus(actor) {
+  const simulation = actor?.vrmSecondaryAnimation;
+  const isVrm = Boolean(actor?.isVrmAsset);
+  el.btnVrmResetPose.disabled = !isVrm ||
+    Object.keys(actor?.riggedAssetBoneMap || {}).length === 0 ||
+    typeof actor?.vrm?.humanoid?.resetNormalizedPose !== 'function';
+  el.chkShowColliders.disabled = !isVrm || !actor?.vrmColliderHelpers?.length;
+  if (!isVrm || !simulation) {
+    el.vrmColliderStatus.textContent = isVrm ? 'VRM: không có spring bones' : 'VRM: —';
+    el.vrmColliderStatus.title = isVrm
+      ? 'Model VRM không khai báo chuỗi spring bone/collider.'
+      : 'Nạp model VRM để xem cấu hình spring bone và collider.';
+    return;
+  }
+  const generated = simulation.generatedSkirtCapsuleCount || 0;
+  const autoGenerated = simulation.autoCapsules?.length || 0;
+  el.vrmColliderStatus.textContent =
+    `VRM ${simulation.version} · ${simulation.groups.length} chuỗi · ${simulation.assignedColliderGroupCount}/${simulation.colliderGroupCount} nhóm collider · ${generated} capsule váy`;
+  el.vrmColliderStatus.title = [
+    `Collider VRM: ${simulation.colliderCount}; ${generated} capsule váy được fit từ skin mesh (${autoGenerated} đoạn mesh đủ dữ liệu).`,
+    `Xương được nhiều spring group tham chiếu đã loại trùng: ${simulation.duplicateBoneCount || 0}.`,
+    ...simulation.groups.map((group) =>
+      `${group.name}: ${group.entries.length} đoạn xương, ${group.colliders.length} collider`
+    ),
+    ...simulation.groupsWithoutColliders.map((group) =>
+      `${group.name}: chưa gán collider`
+    ),
+  ].join('\n');
+  if (!actor.vrmColliderHelpers?.length && simulation.colliderCount > 0) {
+    console.warn('[VRM] Collider data exists but none of its nodes resolved for visualization.');
   }
 }
 
@@ -1609,6 +1993,14 @@ function fileToBase64(file) {
   });
 }
 
+function createVrmAwareGLTFLoader() {
+  const loader = new GLTFLoader();
+  loader.register((parser) => new VRMLoaderPlugin(parser, {
+    autoUpdateHumanBones: true,
+  }));
+  return loader;
+}
+
 async function loadDefaultRigAsset() {
   const glbFallback = '/assets/mrxeno_r15_rig/MrXen0_R15RIG_v1.2.glb';
   let glbUrl = glbFallback;
@@ -1625,10 +2017,13 @@ async function loadDefaultRigAsset() {
     if (el.logLine) el.logLine.textContent = `Cảnh báo /api/default_asset (${err?.message || err}), nạp trực tiếp ${rigLabel}...`;
   }
   if (el.btnLoadAsset) el.btnLoadAsset.textContent = `Rig: ${rigLabel}`;
-  new GLTFLoader().load(
+  createVrmAwareGLTFLoader().load(
     glbUrl,
     (gltf) => {
-      attachRealAssetToAllActors(gltf.scene, true);
+      const { vrmExtension, springBoneExtension, vrmSpec, vrmNodes, officialVrm } = getVrmMetadata(gltf);
+      attachRealAssetToAllActors(
+        gltf.scene, true, vrmSpec, vrmNodes, vrmExtension, springBoneExtension, officialVrm
+      );
       if (el.logLine) el.logLine.textContent = `Sẵn sàng Multi-Actor (1–4 nhân vật) bằng MESH THẬT ${rigLabel}!`;
     },
     undefined,
@@ -1662,10 +2057,27 @@ el.assetInput.addEventListener('change', async (e) => {
       } else {
         objLoader.load(out.primary_url, (o) => attachRealAssetToAllActors(o, false));
       }
-    } else if (out.primary_ext === '.glb' || out.primary_ext === '.gltf') {
-      new GLTFLoader().load(out.primary_url, (g) => attachRealAssetToAllActors(g.scene, false));
+    } else if (out.primary_ext === '.glb' || out.primary_ext === '.gltf' || out.primary_ext === '.vrm') {
+      createVrmAwareGLTFLoader().load(out.primary_url, (g) => {
+        const { vrmExtension, springBoneExtension, vrmSpec, vrmNodes, officialVrm } = getVrmMetadata(g);
+        attachRealAssetToAllActors(
+          g.scene,
+          isVrmAsset(vrmSpec, vrmNodes),
+          vrmSpec,
+          vrmNodes,
+          vrmExtension,
+          springBoneExtension,
+          officialVrm
+        );
+      });
     } else if (out.preview_glb_url) {
-      new GLTFLoader().load(out.preview_glb_url, (g) => attachRealAssetToAllActors(g.scene, true));
+      createVrmAwareGLTFLoader().load(out.preview_glb_url, (g) => {
+        const metadata = getVrmMetadata(g);
+        attachRealAssetToAllActors(
+          g.scene, true, metadata.vrmSpec, metadata.vrmNodes,
+          metadata.vrmExtension, metadata.springBoneExtension, metadata.officialVrm
+        );
+      });
     }
     el.logLine.textContent = `Đã nạp ${out.primary_name} cho tất cả 4 slot nhân vật!`;
   } catch { el.logLine.textContent = 'Lỗi nạp Asset Roblox.'; }
@@ -1676,31 +2088,45 @@ el.assetInput.addEventListener('change', async (e) => {
 
 function loadVideoFile(file) {
   if (!file) return;
+  if (isLiveCameraActive) stopLiveCamera();
+  el.refVideo.srcObject = null;
   currentMediaFile = file;
-  currentVideoName = file.name.replace(/\.[^/.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const videoSceneName = file.name.replace(/\.[^/.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const preserveMatchingMocap = Boolean(
+    capturedFrames.length > 0 &&
+    rtmPlaybackSeq.length > 0 &&
+    videoSceneName === currentVideoName
+  );
+  currentVideoName = videoSceneName;
   const ext = file.name.split('.').pop().toLowerCase();
   const url = URL.createObjectURL(file);
 
   isPlayingRtm = false;
-  rtmPlaybackSeq = [];
-  capturedFrames = [];
-  lastAuditFlags = [];
-  manualQaFlags = [];
-  if (typeof userMarkedKeys !== 'undefined') userMarkedKeys.clear();
-  kfCurrentIdx = 0;
-  timelinePlayheadSec = null;
+  if (!preserveMatchingMocap) {
+    rtmPlaybackSeq = [];
+    capturedFrames = [];
+    lastAuditFlags = [];
+    manualQaFlags = [];
+    if (typeof userMarkedKeys !== 'undefined') userMarkedKeys.clear();
+    kfCurrentIdx = 0;
+    timelinePlayheadSec = null;
+  }
   lastVideoScrubT = -1;
   maxDetectedActors = 1;
-  if (el.ppFlagList) el.ppFlagList.innerHTML = '';
-  if (typeof enablePostProcessControls === 'function') enablePostProcessControls(false);
+  if (!preserveMatchingMocap) {
+    if (el.ppFlagList) el.ppFlagList.innerHTML = '';
+    if (typeof enablePostProcessControls === 'function') enablePostProcessControls(false);
+  }
   if (typeof refreshScanFpsHint === 'function') refreshScanFpsHint();
   if (typeof drawKfTimeline === 'function') drawKfTimeline();
   if (typeof syncTimelinePlayButton === 'function') syncTimelinePlayButton();
-  el.mFrames.textContent = '0';
-  el.progressFill.style.width = '0%';
-  el.btnOpenBlender.disabled = true;
-  el.btnExportBlender.disabled = true;
-  el.btnExportRoblox.disabled = true;
+  if (!preserveMatchingMocap) {
+    el.mFrames.textContent = '0';
+    el.progressFill.style.width = '0%';
+    el.btnOpenBlender.disabled = true;
+    el.btnExportBlender.disabled = true;
+    el.btnExportRoblox.disabled = true;
+  }
   el.dropzone.style.display = 'none';
   ctx.clearRect(0, 0, el.overlayCanvas.width, el.overlayCanvas.height);
 
@@ -1740,7 +2166,12 @@ function loadVideoFile(file) {
       el.btnCapture.disabled = false;
       el.btnSaveDiag.disabled = false;
       refreshScanFpsHint();
-      el.logLine.textContent = `Đã nạp video ${dur}s. Chọn mẫu/giây phù hợp rồi bấm Quét.`;
+      if (preserveMatchingMocap) {
+        jumpToKfFrame(0);
+        el.logLine.textContent = `Đã nạp video gốc ${dur}s và giữ lại ${capturedFrames.length} khung mocap cùng cảnh.`;
+      } else {
+        el.logLine.textContent = `Đã nạp video ${dur}s. Chọn mẫu/giây phù hợp rồi bấm Quét.`;
+      }
     };
   }
 }
@@ -1910,7 +2341,11 @@ async function runRtmw3dServerScan(opts = {}) {
           mediapipeFrames: mpPassFrames,
           smplFrames: smplCandidate,
         },
-        { maxActors: maxActorsCfg, fps: targetFps, zScale: activeZScale, footLockIk: footLockOn, oneEuro: oe }
+        {
+          maxActors: maxActorsCfg, fps: targetFps, zScale: activeZScale,
+          footLockIk: footLockOn, oneEuro: oe,
+          extremityRollBlend: actors.some((actor) => actor?.isVrmAsset) ? 1 : 0,
+        }
       );
       if (fusedOut.ok && fusedOut.frames.length === capturedFrames.length) {
         for (let i = 0; i < capturedFrames.length; i++) {
@@ -1947,6 +2382,7 @@ async function runRtmw3dServerScan(opts = {}) {
 
       isPlayingRtm = true;
       rtmPlayStartMs = performance.now();
+      resetVrmPhysicsToCurrentPose();
       if (currentMediaKind === 'video') {
         el.refVideo.currentTime = startSec;
         renderInterpolatedRtmFrame(rtmPlaybackSeq[0].t);
@@ -1966,9 +2402,213 @@ async function runRtmw3dServerScan(opts = {}) {
   }
 }
 
+function stopLiveCamera(restoreEngine = true) {
+  if (!isLiveCameraActive && !liveCameraStream) return;
+  isLiveCameraActive = false;
+  isCapturing = false;
+  const stream = liveCameraStream;
+  liveCameraStream = null;
+  if (liveVideoFrameCallbackId !== null && typeof el.refVideo.cancelVideoFrameCallback === 'function') {
+    el.refVideo.cancelVideoFrameCallback(liveVideoFrameCallbackId);
+  }
+  liveVideoFrameCallbackId = null;
+  liveVideoFrameAvailable = false;
+  lastHandResult = null;
+  lastHandDetectionMs = -Infinity;
+  for (const track of stream?.getTracks() || []) track.stop();
+  el.refVideo.pause();
+  el.refVideo.srcObject = null;
+  el.refVideo.removeAttribute('src');
+  el.refVideo.load();
+  el.refVideo.style.display = 'none';
+  el.refImage.style.display = 'none';
+  currentMediaKind = 'image';
+  liveLastStoredSec = -Infinity;
+  el.btnWebcam.textContent = 'Webcam trực tiếp';
+  el.btnWebcam.classList.remove('ochre');
+  el.btnUpperBodyMode.disabled = false;
+  el.btnCapture.disabled = !currentMediaFile;
+  el.btnPlayPause.disabled = capturedFrames.length < 2;
+  el.btnSelectVideo.disabled = false;
+  el.selEngine.disabled = false;
+  el.selMaxActors.disabled = false;
+  el.progressFill.style.width = capturedFrames.length ? '100%' : '0%';
+  if (restoreEngine && liveCameraPreviousEngine) {
+    el.selEngine.value = liveCameraPreviousEngine;
+    el.selEngine.dispatchEvent(new Event('change'));
+  }
+  liveCameraPreviousEngine = null;
+  if (capturedFrames.length > 0) {
+    el.btnOpenBlender.disabled = false;
+    el.btnExportBlender.disabled = false;
+    el.btnExportRoblox.disabled = false;
+    el.btnSaveDiag.disabled = false;
+    if (typeof enablePostProcessControls === 'function') enablePostProcessControls(true);
+    if (typeof drawKfTimeline === 'function') drawKfTimeline();
+    if (typeof syncTimelinePlayButton === 'function') syncTimelinePlayButton();
+    void syncToRobloxBridge();
+    void uploadDiagnosticLog(false);
+    el.logLine.textContent = `Đã dừng webcam · ${capturedFrames.length} pose · có thể phát lại hoặc xuất animation.`;
+  } else {
+    el.logLine.textContent = 'Đã dừng webcam; chưa bắt được pose nào.';
+  }
+}
+
+async function startLiveCamera() {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    el.logLine.textContent = 'Trình duyệt không hỗ trợ webcam hoặc trang chưa chạy trên localhost/HTTPS.';
+    return;
+  }
+
+  const previousMediaKind = currentMediaKind;
+  const previousVideoWasPlaying = !el.refVideo.paused;
+  isLiveCameraStarting = true;
+  el.btnWebcam.disabled = true;
+  el.btnWebcam.textContent = 'Đang mở webcam...';
+  el.btnUpperBodyMode.disabled = true;
+  el.btnSelectVideo.disabled = true;
+  el.selEngine.disabled = true;
+  el.selMaxActors.disabled = true;
+  const streamPromise = navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: {
+      facingMode: 'user',
+      width: { ideal: 640 },
+      height: { ideal: 480 },
+      frameRate: { ideal: 30, max: 30 },
+    },
+  });
+  const previousEngine = el.selEngine.value;
+  liveCameraPreviousEngine = previousEngine;
+  if (previousEngine !== 'mediapipe') {
+    el.selEngine.value = 'mediapipe';
+    el.selEngine.dispatchEvent(new Event('change'));
+  }
+
+  try {
+    const [stream, mpState] = await Promise.all([
+      streamPromise,
+      initPoseAI(parseInt(el.selMaxActors.value, 10) || 4),
+    ]);
+    if (mpState.state !== 'ready') {
+      for (const track of stream.getTracks()) track.stop();
+      throw new Error(describeMediaPipeStatus(mpState).text);
+    }
+
+    liveCameraStream = stream;
+    el.refVideo.srcObject = stream;
+    el.refVideo.muted = true;
+    el.refVideo.playsInline = true;
+    await el.refVideo.play();
+
+    currentMediaFile = null;
+    currentMediaKind = 'video';
+    currentVideoName = `webcam_${new Date().toISOString().replace(/[-:.TZ]/g, '')}`;
+    isPlayingRtm = false;
+    isScanningRtm = false;
+    rtmPlaybackSeq = [];
+    capturedFrames = [];
+    diagSnapshots = [];
+    diagSampleFrames = [];
+    diagAnomalies = [];
+    lastAuditFlags = [];
+    manualQaFlags = [];
+    if (typeof userMarkedKeys !== 'undefined') userMarkedKeys.clear();
+    kfCurrentIdx = 0;
+    timelinePlayheadSec = null;
+    lastKfEditorSyncIdx = -1;
+    if (el.ppFlagList) el.ppFlagList.innerHTML = '';
+    lastDiagSnapTime = -10;
+    maxDetectedActors = 1;
+    lastVideoTime = -1;
+    actorTracks.forEach((track) => {
+      track.x = 0.5;
+      track.y = 0.55;
+      track.h = 0.4;
+      track.misses = 99;
+      track.used = false;
+    });
+
+    liveCameraStartMs = performance.now();
+    liveLastStoredSec = -Infinity;
+      lastHandResult = null;
+      lastHandDetectionMs = -Infinity;
+    isLiveCameraActive = true;
+    liveVideoFrameAvailable = false;
+    liveVideoFrameCallbackId = null;
+    scheduleLiveVideoFrame(stream);
+    isCapturing = true;
+    lastEngineRun = { engine: 'mediapipe', delegate: mpState.delegate, liveCamera: true };
+    el.dropzone.style.display = 'none';
+    el.refVideo.style.display = 'block';
+    el.refImage.style.display = 'none';
+    el.videoMetaBadge.textContent = 'Webcam trực tiếp';
+    el.mFrames.textContent = '0';
+    el.progressFill.style.width = '0%';
+    el.btnCapture.disabled = true;
+    el.btnPlayPause.disabled = true;
+    el.btnOpenBlender.disabled = true;
+    el.btnExportBlender.disabled = true;
+    el.btnExportRoblox.disabled = true;
+    el.btnSaveDiag.disabled = true;
+    if (typeof enablePostProcessControls === 'function') enablePostProcessControls(false);
+    el.btnWebcam.textContent = 'Dừng webcam';
+    el.btnWebcam.classList.add('ochre');
+    el.btnWebcam.disabled = false;
+    for (const track of stream.getVideoTracks()) {
+      track.addEventListener('ended', () => {
+        if (isLiveCameraActive) stopLiveCamera();
+      }, { once: true });
+    }
+    el.logLine.textContent = upperBodyOnlyMode
+      ? 'Webcam đang chạy · chế độ nửa người: đầu, thân trên và tay; chân giữ pose nghỉ.'
+      : 'Webcam đang chạy · MediaPipe bắt pose trực tiếp. Bấm “Dừng webcam” để lưu và xuất animation.';
+  } catch (err) {
+    if (liveCameraStream) {
+      for (const track of liveCameraStream.getTracks()) track.stop();
+      liveCameraStream = null;
+    } else {
+      streamPromise.then((stream) => stream.getTracks().forEach((track) => track.stop())).catch(() => {});
+    }
+    el.refVideo.srcObject = null;
+    if (previousMediaKind === 'video' && previousVideoWasPlaying) {
+      el.refVideo.play().catch(() => {});
+    } else {
+      el.refVideo.pause();
+    }
+    liveCameraPreviousEngine = null;
+    if (previousEngine !== el.selEngine.value) {
+      el.selEngine.value = previousEngine;
+      el.selEngine.dispatchEvent(new Event('change'));
+    }
+    el.btnSelectVideo.disabled = false;
+    el.selEngine.disabled = false;
+    el.selMaxActors.disabled = false;
+    el.logLine.textContent = `Không mở được webcam: ${err?.message || err}`;
+  } finally {
+    isLiveCameraStarting = false;
+    el.btnWebcam.disabled = false;
+    if (!isLiveCameraActive) el.btnUpperBodyMode.disabled = false;
+    if (!isLiveCameraActive) el.btnWebcam.textContent = 'Webcam trực tiếp';
+  }
+}
+
 el.dropzone.addEventListener('click', () => el.fileInput.click());
 el.btnSelectVideo.addEventListener('click', () => el.fileInput.click());
 el.fileInput.addEventListener('change', (e) => loadVideoFile(e.target.files[0]));
+el.btnWebcam.addEventListener('click', () => {
+  if (isLiveCameraActive) stopLiveCamera();
+  else if (!isLiveCameraStarting) startLiveCamera();
+});
+el.btnUpperBodyMode.addEventListener('click', () => {
+  if (isLiveCameraActive || isLiveCameraStarting) return;
+  upperBodyOnlyMode = !upperBodyOnlyMode;
+  el.btnUpperBodyMode.setAttribute('aria-pressed', String(upperBodyOnlyMode));
+  el.btnUpperBodyMode.classList.toggle('primary', upperBodyOnlyMode);
+  el.logLine.textContent = upperBodyOnlyMode
+    ? 'Đã bật chế độ nửa người: webcam sẽ bắt đầu, thân trên và tay; chân giữ pose nghỉ.'
+    : 'Đã tắt chế độ nửa người: webcam dùng chế độ bắt pose mặc định.';
+});
 el.dropzone.addEventListener('dragover', (e) => { e.preventDefault(); el.dropzone.classList.add('dragover'); });
 el.dropzone.addEventListener('dragleave', () => el.dropzone.classList.remove('dragover'));
 el.dropzone.addEventListener('drop', (e) => { e.preventDefault(); el.dropzone.classList.remove('dragover'); loadVideoFile(e.dataTransfer.files[0]); });
@@ -1976,6 +2616,7 @@ el.dropzone.addEventListener('drop', (e) => { e.preventDefault(); el.dropzone.cl
 el.btnPlayPause.addEventListener('click', () => {
   if (currentMediaKind === 'video' && el.refVideo.readyState >= 2) {
     const shouldPlay = el.refVideo.paused;
+    if (shouldPlay) resetVrmPhysicsToCurrentPose();
     isPlayingRtm = shouldPlay && rtmPlaybackSeq.length > 1;
     rtmPlayStartMs = performance.now();
     if (shouldPlay) el.refVideo.play().catch(() => {}); else el.refVideo.pause();
@@ -1983,12 +2624,14 @@ el.btnPlayPause.addEventListener('click', () => {
     return;
   }
   if (rtmPlaybackSeq.length > 1) {
+    if (!isPlayingRtm) resetVrmPhysicsToCurrentPose();
     isPlayingRtm = !isPlayingRtm;
     rtmPlayStartMs = performance.now();
     if (typeof syncTimelinePlayButton === 'function') syncTimelinePlayButton();
   }
 });
 el.refVideo.addEventListener('play', () => {
+  resetVrmPhysicsToCurrentPose();
   if (rtmPlaybackSeq.length > 1) isPlayingRtm = true;
   if (typeof syncTimelinePlayButton === 'function') syncTimelinePlayButton();
 });
@@ -2051,6 +2694,7 @@ async function runSmplFileImport(file) {
       isPlayingRtm = true;
       rtmPlayStartMs = performance.now();
       renderInterpolatedRtmFrame(rtmPlaybackSeq[0].t);
+      resetVrmPhysicsToCurrentPose();
       el.logLine.textContent = `Đã nhập SMPL "${file.name}" (${capturedFrames.length} khung @ ${data.fps || 24}fps) — đang phát 3D!`;
     } else {
       el.logLine.textContent = `File "${file.name}" không có khung SMPL hợp lệ.`;
@@ -2138,6 +2782,12 @@ function downloadText(filename, text) {
   URL.revokeObjectURL(a.href);
 }
 
+el.btnExportSkirtPhysics.addEventListener('click', () => {
+  const profile = el.selSkirtPhysicsProfile.value;
+  const script = generateBlenderSkirtPhysicsScript(profile);
+  downloadText(`Blender_Skirt_Physics_${profile}.py`, script);
+  el.skirtPhysicsStatus.textContent = `Đã tải script Blender với preset ${el.selSkirtPhysicsProfile.selectedOptions[0].text}. Chạy script trong file rig có mesh và xương váy để áp dụng đầy đủ.`;
+});
 
 
 
@@ -2200,6 +2850,12 @@ function enablePostProcessControls(enabled) {
     el.kfSlideX, el.kfSlideY, el.kfSlideZ,
     el.btnKfBlendRange, el.btnKfCopyPose, el.btnKfNaturalAll, el.btnKfResetJoint, el.chkGizmo3d,
     el.btnKfFirst, el.btnKfPrevKey, el.btnKfPlayToggle, el.btnKfNextKey, el.btnKfLast, el.btnKfMarkKey,
+    el.chkDressBlendshape, el.chkDressFk, el.chkDressExtreme, el.chkDressCage,
+    el.chkDressFinalTest, el.chkDressParams, el.dressColliderX, el.dressColliderY, el.dressColliderZ,
+    el.dressStiffness, el.dressAcceptanceNote, el.btnDressFlagFrame, el.btnDressSaveAcceptance,
+    el.vrmPosePreset, el.btnApplyVrmPose, el.btnCaptureVrmViews, el.vrmLimitHead, el.vrmLimitArm,
+    el.vrmLimitKnee, el.vrmPoseDefectNote, el.vrmTestModel, el.btnSaveVrmPoseLog,
+    el.btnExportVrmWeightNotes,
   ];
   for (const b of btns) if (b) b.disabled = !enabled;
   if (el.btnKfPastePose) el.btnKfPastePose.disabled = !enabled || !copiedActorPose;
@@ -2221,7 +2877,11 @@ function pushPpUndoSnapshot() {
   const snap = capturedFrames.map((f) => ({
     actors: (f.actors || []).map((a) => ({
       id: a.id,
-      pose: JSON.parse(JSON.stringify(a.pose)),
+      quats: Object.fromEntries(JOINT_KEYS.map((k) => {
+        const q = a.quats?.[k];
+        if (!q) throw new Error(`Cannot snapshot missing quaternion for ${k}`);
+        return [k, q.toArray()];
+      })),
     })),
   }));
   ppUndoStack.push(snap);
@@ -2242,8 +2902,9 @@ function syncActorJointFromQuat(frameObj, actorSnap, key, q) {
 function flipArmFrontBack(actorSnap, frameObj, side, forceFront) {
   const upKey = side === 'left' ? 'leftUpperArm' : 'rightUpperArm';
   const loKey = side === 'left' ? 'leftLowerArm' : 'rightLowerArm';
-  const qU = actorSnap.quats?.[upKey]?.clone() || new THREE.Quaternion().setFromEuler(new THREE.Euler(...actorSnap.pose[upKey], 'XYZ'));
-  const qL = actorSnap.quats?.[loKey]?.clone() || new THREE.Quaternion().setFromEuler(new THREE.Euler(...actorSnap.pose[loKey], 'XYZ'));
+  const qU = actorSnap.quats?.[upKey];
+  const qL = actorSnap.quats?.[loKey];
+  if (!qU || !qL) throw new Error('Cannot edit arm pose without joint quaternions');
 
   const dirU = DOWN_VEC.clone().applyQuaternion(qU).normalize();
   const needsFlip = forceFront ? (dirU.z < 0.08) : (dirU.z > -0.08);
@@ -2717,6 +3378,338 @@ el.btnClearManualFlags?.addEventListener('click', () => {
   renderFlagListAndTimeline();
   showPpNotice('ok', 'Đã xóa toàn bộ lỗi tự thêm của clip hiện tại.');
 });
+
+function collectDressAcceptanceRecord() {
+  const checked = (el) => Boolean(el?.checked);
+  const collider = {
+    x: Number(el.dressColliderX?.value) || 0,
+    y: Number(el.dressColliderY?.value) || 0,
+    z: Number(el.dressColliderZ?.value) || 0,
+  };
+  const stiffness = Number(el.dressStiffness?.value) || 0;
+  const items = {
+    E1_shape_key_or_blendshape: checked(el.chkDressBlendshape),
+    E2_dress_bone_chain_fk: checked(el.chkDressFk),
+    E3_animator_extreme_report: checked(el.chkDressExtreme),
+    E4_layered_clothing_cage: checked(el.chkDressCage),
+    E5_final_test_vs_A2: checked(el.chkDressFinalTest),
+    E6_final_physics_params: checked(el.chkDressParams),
+  };
+  return {
+    type: 'dress_acceptance',
+    version: 1,
+    scene: currentVideoName,
+    reference_video: 'A2',
+    frame_count: capturedFrames.length,
+    checked_items: items,
+    collider_size: collider,
+    stiffness,
+    note: el.dressAcceptanceNote?.value?.trim() || '',
+    manual_flags: manualQaFlags.map((flag) => ({ ...flag })),
+    updated_at: new Date().toISOString(),
+  };
+}
+
+function loadDressAcceptanceRecord() {
+  try {
+    const raw = localStorage.getItem(DRESS_ACCEPTANCE_KEY);
+    if (!raw) return;
+    const record = JSON.parse(raw);
+    const items = record.checked_items || {};
+    if (el.chkDressBlendshape) el.chkDressBlendshape.checked = Boolean(items.E1_shape_key_or_blendshape);
+    if (el.chkDressFk) el.chkDressFk.checked = Boolean(items.E2_dress_bone_chain_fk);
+    if (el.chkDressExtreme) el.chkDressExtreme.checked = Boolean(items.E3_animator_extreme_report);
+    if (el.chkDressCage) el.chkDressCage.checked = Boolean(items.E4_layered_clothing_cage);
+    if (el.chkDressFinalTest) el.chkDressFinalTest.checked = Boolean(items.E5_final_test_vs_A2);
+    if (el.chkDressParams) el.chkDressParams.checked = Boolean(items.E6_final_physics_params);
+    if (record.collider_size) {
+      if (el.dressColliderX) el.dressColliderX.value = String(record.collider_size.x ?? 1.2);
+      if (el.dressColliderY) el.dressColliderY.value = String(record.collider_size.y ?? 0.18);
+      if (el.dressColliderZ) el.dressColliderZ.value = String(record.collider_size.z ?? 0.65);
+    }
+    if (el.dressStiffness) el.dressStiffness.value = String(record.stiffness ?? 0.65);
+    if (el.dressAcceptanceNote) el.dressAcceptanceNote.value = record.note || '';
+    if (el.dressStiffnessVal) el.dressStiffnessVal.textContent = Number(record.stiffness ?? 0.65).toFixed(2);
+    if (el.dressAcceptanceStatus) {
+      el.dressAcceptanceStatus.textContent = `Bản ghi đã lưu: ${record.scene || 'clip'} · collider (${record.collider_size?.x ?? 0}, ${record.collider_size?.y ?? 0}, ${record.collider_size?.z ?? 0}) · stiffness ${Number(record.stiffness ?? 0).toFixed(2)}.`;
+    }
+  } catch {}
+}
+
+el.dressStiffness?.addEventListener('input', () => {
+  if (el.dressStiffnessVal) el.dressStiffnessVal.textContent = Number(el.dressStiffness.value).toFixed(2);
+});
+
+el.btnDressFlagFrame?.addEventListener('click', () => {
+  if (capturedFrames.length === 0) {
+    showPpNotice('warn', 'Ghim frame váy: chưa làm được.\nChưa có khung hình mocap. Hãy quét video trước.');
+    return;
+  }
+  const exactT = currentMediaKind === 'video'
+    ? Number(el.refVideo?.currentTime || timelinePlayheadSec || 0)
+    : Number(timelinePlayheadSec || 0);
+  const idx = findNearestFrameIndex(capturedFrames, exactT);
+  const actor = Number(el.ppActorSel?.value || 0);
+  const entry = createManualFlagEntry({
+    frameIdx: idx,
+    t: Number(capturedFrames[idx]?.t ?? exactT),
+    actor,
+    kind: 'Váy xuyên / Cage váy',
+    note: el.dressAcceptanceNote?.value?.trim() || '',
+  });
+  manualQaFlags = addManualFlag(manualQaFlags, entry);
+  saveManualQaState(currentVideoName, manualQaFlags, userMarkedKeys);
+  renderFlagListAndTimeline();
+  showPpNotice('ok', `Đã ghim frame váy lỗi tại ${entry.t.toFixed(2)}s (A${actor + 1}).`);
+});
+
+el.btnDressSaveAcceptance?.addEventListener('click', async () => {
+  const record = collectDressAcceptanceRecord();
+  const saveKey = `${currentVideoName}_dress_acceptance`;
+  record.package_name = saveKey;
+  let browserSaved = false;
+  try {
+    localStorage.setItem(DRESS_ACCEPTANCE_KEY, JSON.stringify(record));
+    browserSaved = true;
+  } catch {}
+
+  const downloadName = `${saveKey}.json`;
+  downloadText(downloadName, JSON.stringify(record, null, 2));
+  let serverSaved = false;
+  try {
+    const res = await fetch('/api/save_dress_acceptance', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(record),
+    });
+    const out = await res.json();
+    serverSaved = Boolean(out.ok);
+    if (!serverSaved) throw new Error(out.error || 'Server từ chối lưu bản ghi');
+  } catch (err) {
+    if (el.dressAcceptanceStatus) {
+      el.dressAcceptanceStatus.textContent = `Đã tải ${downloadName}${browserSaved ? ' và lưu bản ghi trình duyệt' : ''}, nhưng server chưa lưu: ${err?.message || err}`;
+    }
+  }
+
+  if (serverSaved && el.dressAcceptanceStatus) {
+    el.dressAcceptanceStatus.textContent = `Đã lưu nghiệm thu E1-E6: collider (${record.collider_size.x}, ${record.collider_size.y}, ${record.collider_size.z}), stiffness ${record.stiffness.toFixed(2)}.`;
+  }
+});
+
+loadDressAcceptanceRecord();
+
+const VRM_POSE_TEST_KEY = 'mocap_vrm_pose_test_v1';
+
+function clampPoseNumber(input, fallback, min, max) {
+  const n = Number(input?.value);
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+}
+
+function applyVrmPoseLimitOverrides() {
+  const headLimit = clampPoseNumber(el.vrmLimitHead, 35, 5, 55);
+  const armLimit = clampPoseNumber(el.vrmLimitArm, 100, 5, 110);
+  const kneeLimit = clampPoseNumber(el.vrmLimitKnee, 140, 5, 140);
+  const halfHead = axis => Object.freeze([-axis, axis]);
+  const overrides = {
+    neck: { x: halfHead(headLimit), y: halfHead(55), z: halfHead(headLimit) },
+    head: { x: halfHead(headLimit), y: halfHead(headLimit), z: halfHead(headLimit) },
+  };
+  for (const bone of ['leftUpperArm', 'rightUpperArm', 'leftLowerArm', 'rightLowerArm', 'leftHand', 'rightHand']) {
+    overrides[bone] = {
+      x: halfHead(bone.includes('LowerArm') ? armLimit : armLimit),
+      y: halfHead(45),
+      z: halfHead(armLimit),
+    };
+  }
+  for (const bone of ['leftLowerLeg', 'rightLowerLeg']) {
+    overrides[bone] = { x: halfHead(kneeLimit), y: halfHead(20), z: halfHead(20) };
+  }
+  for (const actor of actors) actor.vrmPoseLimitOverrides = overrides;
+  markSceneDirty();
+}
+
+for (const input of [el.vrmLimitHead, el.vrmLimitArm, el.vrmLimitKnee]) {
+  input?.addEventListener('change', applyVrmPoseLimitOverrides);
+}
+applyVrmPoseLimitOverrides();
+
+function quatFromEuler(xDeg, yDeg = 0, zDeg = 0) {
+  return new THREE.Quaternion().setFromEuler(
+    new THREE.Euler(
+      THREE.MathUtils.degToRad(xDeg),
+      THREE.MathUtils.degToRad(yDeg),
+      THREE.MathUtils.degToRad(zDeg),
+      'XYZ'
+    )
+  ).normalize();
+}
+
+function applyVrmPosePreset(presetName) {
+  if (capturedFrames.length === 0) {
+    showPpNotice('warn', 'Bộ pose VRM: chưa có khung mocap.\nHãy quét hoặc nhập mocap trước.');
+    return false;
+  }
+  pushPpUndoSnapshot();
+  const idx = kfCurrentIdx >= 0 ? kfCurrentIdx : findNearestFrameIndex(capturedFrames, timelinePlayheadSec);
+  const frame = capturedFrames[Math.max(0, Math.min(capturedFrames.length - 1, idx))];
+  const actorId = Number(el.ppActorSel?.value || 0);
+  const liveActor = actors[actorId];
+  const frameActor = (frame?.actors || []).find((a) => a.id === actorId);
+  if (!liveActor || !frameActor) {
+    showPpNotice('warn', 'Bộ pose VRM: không tìm thấy nhân vật đã chọn.');
+    return false;
+  }
+
+  const jointRotations = {
+    lowerTorso: quatFromEuler(0),
+    midTorso: quatFromEuler(0),
+    upperTorso: quatFromEuler(0),
+    neck: quatFromEuler(-12),
+    head: quatFromEuler(-3),
+    leftUpperArm: quatFromEuler(-8, 0, 8),
+    leftLowerArm: quatFromEuler(-12, 0, 0),
+    rightUpperArm: quatFromEuler(-8, 0, -8),
+    rightLowerArm: quatFromEuler(-12, 0, 0),
+    leftUpperLeg: quatFromEuler(0),
+    leftLowerLeg: quatFromEuler(0),
+    rightUpperLeg: quatFromEuler(0),
+    rightLowerLeg: quatFromEuler(0),
+  };
+
+  if (presetName === 'lean') {
+    jointRotations.upperTorso = quatFromEuler(-10, 0, 8);
+    jointRotations.neck = quatFromEuler(-8, 0, -4);
+  } else if (presetName === 'weight') {
+    jointRotations.lowerTorso = quatFromEuler(0, 0, -6);
+    jointRotations.leftUpperLeg = quatFromEuler(-12);
+    jointRotations.rightUpperLeg = quatFromEuler(8);
+  } else if (presetName === 'elbow') {
+    jointRotations.leftLowerArm = quatFromEuler(-28);
+    jointRotations.rightLowerArm = quatFromEuler(-28);
+    jointRotations.leftUpperArm = quatFromEuler(-8, 0, 10);
+    jointRotations.rightUpperArm = quatFromEuler(-8, 0, -10);
+  } else if (presetName === 'head') {
+    jointRotations.neck = quatFromEuler(-15, 0, 8);
+    jointRotations.head = quatFromEuler(-10, 18, 0);
+  } else {
+    jointRotations.neck = quatFromEuler(-10);
+  }
+
+  for (const [key, q] of Object.entries(jointRotations)) {
+    if (liveActor.quats?.[key]) liveActor.quats[key].copy(q);
+    if (frameActor.quats?.[key]) syncActorJointFromQuat(frame, frameActor, key, q);
+  }
+  liveActor.vrmPoseReset = false;
+  syncVrmRetarget(liveActor);
+  refreshPlaybackAfterPostProcess(frame.t);
+  syncKfEditorFromFrame(idx);
+  auditKeyframes();
+  markSceneDirty();
+  const labels = { stand: 'Đứng thẳng', lean: 'Nghiêng người', weight: 'Dồn trọng lượng', elbow: 'Gập khuỷu nhẹ', head: 'Nghiêng đầu' };
+  if (el.vrmPoseTestStatus) el.vrmPoseTestStatus.textContent = `Đang thử pose: ${labels[presetName] || presetName} tại frame ${idx + 1}.`;
+  return true;
+}
+
+el.btnApplyVrmPose?.addEventListener('click', () => {
+  applyVrmPosePreset(el.vrmPosePreset?.value || 'stand');
+});
+
+function downloadDataUrl(filename, dataUrl) {
+  const a = document.createElement('a');
+  a.href = dataUrl;
+  a.download = filename;
+  a.click();
+}
+
+el.btnCaptureVrmViews?.addEventListener('click', async () => {
+  if (!actors.some((a) => a.isVrmAsset)) {
+    showPpNotice('warn', 'Chụp pose VRM: chưa nạp model VRM.');
+    return;
+  }
+  const preset = el.vrmPosePreset?.value || 'stand';
+  const oldAutoCam = el.chkAutoCam?.checked;
+  if (el.chkAutoCam) el.chkAutoCam.checked = false;
+  const views = [
+    ['front', new THREE.Vector3(0, 1.55, 4.4)],
+    ['side', new THREE.Vector3(4.4, 1.55, 0)],
+    ['back', new THREE.Vector3(0, 1.55, -4.4)],
+  ];
+  for (const [name, position] of views) {
+    camera.position.copy(position);
+    controls.target.set(0, 1.05, 0);
+    controls.update();
+    for (const actor of actors) syncVrmRetarget(actor);
+    renderer.render(scene, camera);
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    downloadDataUrl(`${currentVideoName}_${preset}_${name}.png`, renderer.domElement.toDataURL('image/png'));
+  }
+  if (el.chkAutoCam) el.chkAutoCam.checked = Boolean(oldAutoCam);
+  if (el.vrmPoseTestStatus) el.vrmPoseTestStatus.textContent = `Đã chụp 3 góc: trước/ngang/sau cho pose "${preset}".`;
+});
+
+function collectVrmPoseTestRecord() {
+  const record = {
+    type: 'vrm_pose_test',
+    version: 1,
+    scene: currentVideoName,
+    preset: el.vrmPosePreset?.value || 'stand',
+    frame_count: capturedFrames.length,
+    limits_deg: {
+      head: clampPoseNumber(el.vrmLimitHead, 35, 5, 55),
+      arm: clampPoseNumber(el.vrmLimitArm, 100, 5, 110),
+      knee: clampPoseNumber(el.vrmLimitKnee, 140, 5, 140),
+    },
+    defect_note: el.vrmPoseDefectNote?.value?.trim() || '',
+    secondary_vrm_model: el.vrmTestModel?.value?.trim() || '',
+    weight_blender_note: el.vrmPoseDefectNote?.value?.trim()
+      ? 'Chuyển weight từ cơ thể sang áo, làm mượt ở vùng khuỷu và kiểm tra lại normalized pose.'
+      : 'Chưa ghi lỗi méo; tiếp tục kiểm tra weight ở khuỷu nếu cần.',
+    bone_limits_shared_test_pass: Boolean(el.vrmTestModel?.value?.trim()),
+    updated_at: new Date().toISOString(),
+  };
+  return record;
+}
+
+el.btnSaveVrmPoseLog?.addEventListener('click', async () => {
+  const record = collectVrmPoseTestRecord();
+  record.package_name = `${currentVideoName}_vrm_pose_test`;
+  try {
+    localStorage.setItem(VRM_POSE_TEST_KEY, JSON.stringify(record));
+  } catch {}
+  downloadText(`${record.package_name}.json`, JSON.stringify(record, null, 2));
+  try {
+    const res = await fetch('/api/save_vrm_pose_test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(record),
+    });
+    const out = await res.json();
+    if (el.vrmPoseTestStatus) {
+      el.vrmPoseTestStatus.textContent = out.ok
+        ? `Đã lưu nhật ký pose 3.1-3.6: ${out.path}`
+        : `Đã tải JSON; server chưa lưu: ${out.error || 'lỗi không rõ'}`;
+    }
+  } catch (err) {
+    if (el.vrmPoseTestStatus) el.vrmPoseTestStatus.textContent = `Đã tải JSON; server chưa lưu: ${err?.message || err}`;
+  }
+});
+
+el.btnExportVrmWeightNotes?.addEventListener('click', () => {
+  const record = collectVrmPoseTestRecord();
+  const note = [
+    '# VRM weight repair note (Blender)',
+    `Scene: ${record.scene}`,
+    `Pose: ${record.preset}`,
+    `Defect: ${record.defect_note || 'Chưa ghi'}`,
+    'Action:',
+    '1. Chuyển weight từ cơ thể sang phần áo ở vùng méo.',
+    '2. Làm mượt weight dọc khuỷu/vai và kiểm tra normalized pose.',
+    '3. Không copy strict weight; giữ blend ảnh hưởng tự nhiên.',
+    `Limit head/arm/knee: ${record.limits_deg.head}/${record.limits_deg.arm}/${record.limits_deg.knee} deg`,
+  ].join('\n');
+  downloadText(`${currentVideoName}_vrm_weight_notes.txt`, note);
+});
+
 el.btnPpUseNow?.addEventListener('click', () => {
   const curT = currentMediaKind === 'video' ? (el.refVideo.currentTime || 0) : 0;
   el.ppStartT.value = Math.max(0, curT - 0.20).toFixed(2);
@@ -2740,11 +3733,12 @@ el.btnPpUndo?.addEventListener('click', () => {
     for (const pa of prev[i].actors) {
       const targetA = (capturedFrames[i].actors || []).find((a) => a.id === pa.id);
       if (!targetA) continue;
-      for (const k of Object.keys(pa.pose)) {
-        if (k === 'rootPos') continue;
-        const arr = pa.pose[k];
-        const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(arr[0], arr[1], arr[2], 'XYZ'));
-        syncActorJointFromQuat(capturedFrames[i], targetA, k, q);
+      for (const k of JOINT_KEYS) {
+        const qValues = pa.quats?.[k];
+        if (!Array.isArray(qValues) || qValues.length !== 4 || !qValues.every(Number.isFinite)) {
+          throw new Error(`Cannot undo pose without a valid quaternion for ${k}`);
+        }
+        syncActorJointFromQuat(capturedFrames[i], targetA, k, new THREE.Quaternion(...qValues).normalize());
       }
     }
   }
@@ -3057,6 +4051,7 @@ function getSelectedKfActor(idx = kfCurrentIdx) {
 function syncKfEditorFromFrame(idx, displayTSec = null) {
   if (capturedFrames.length === 0) return;
   kfCurrentIdx = Math.max(0, Math.min(capturedFrames.length - 1, idx));
+  lastKfEditorSyncIdx = kfCurrentIdx;
   const { f, a } = getSelectedKfActor(kfCurrentIdx);
   if (!f || !a) return;
   const headT = Number.isFinite(displayTSec) ? displayTSec : f.t;
@@ -3103,6 +4098,7 @@ function jumpToKfFrame(idx) {
     lastVideoScrubT = clampedT;
   }
   renderInterpolatedRtmFrame(f.t);
+  resetVrmPhysicsToCurrentPose();
   syncTimelinePlayButton();
 }
 
@@ -3209,7 +4205,14 @@ el.btnKfBlendRange?.addEventListener('click', () => {
 el.btnKfCopyPose?.addEventListener('click', () => {
   const { a } = getSelectedKfActor(kfCurrentIdx);
   if (!a) return;
-  copiedActorPose = JSON.parse(JSON.stringify(a.pose));
+  copiedActorPose = {
+    rootPos: [...a.pose.rootPos],
+    quats: Object.fromEntries(JOINT_KEYS.map((k) => {
+      const q = a.quats?.[k];
+      if (!q) throw new Error(`Cannot copy missing quaternion for ${k}`);
+      return [k, q.toArray()];
+    })),
+  };
   if (el.btnKfPastePose) el.btnKfPastePose.disabled = false;
   el.logLine.textContent = `Đã chép toàn bộ tư thế A${a.id + 1} tại Frame ${kfCurrentIdx + 1}!`;
 });
@@ -3219,15 +4222,14 @@ el.btnKfPastePose?.addEventListener('click', () => {
   const { f, a } = getSelectedKfActor(kfCurrentIdx);
   if (!f || !a) return;
   pushPpUndoSnapshot();
-  for (const k of Object.keys(copiedActorPose)) {
-    if (k === 'rootPos') {
-      a.pose.rootPos = [...copiedActorPose.rootPos];
-      if (a.id === 0 && f.pose) f.pose.rootPos = [...a.pose.rootPos];
-    } else {
-      const arr = copiedActorPose[k];
-      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(arr[0], arr[1], arr[2], 'XYZ'));
-      syncActorJointFromQuat(f, a, k, q);
+  a.pose.rootPos = [...copiedActorPose.rootPos];
+  if (a.id === 0 && f.pose) f.pose.rootPos = [...a.pose.rootPos];
+  for (const k of JOINT_KEYS) {
+    const qValues = copiedActorPose.quats?.[k];
+    if (!Array.isArray(qValues) || qValues.length !== 4 || !qValues.every(Number.isFinite)) {
+      throw new Error(`Cannot paste pose without a valid quaternion for ${k}`);
     }
+    syncActorJointFromQuat(f, a, k, new THREE.Quaternion(...qValues).normalize());
   }
   syncKfEditorFromFrame(kfCurrentIdx);
   refreshPlaybackAfterPostProcess(f.t);

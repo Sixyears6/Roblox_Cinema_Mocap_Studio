@@ -3,9 +3,16 @@ import assert from 'node:assert/strict';
 import * as THREE from '../vendor/three/build/three.module.js';
 import * as rigSolver from '../frontend/solvers/rig_solver.js';
 import { humanizeActorArms } from '../frontend/solvers/arm_humanize.js';
-import { QuaternionOneEuroFilter } from '../frontend/solvers/motion_filters.js';
+import {
+  QuaternionAngularVelocityGate,
+  QuaternionOneEuroFilter,
+} from '../frontend/solvers/motion_filters.js';
 import { segmentFramesIntoShots } from '../frontend/solvers/shot_framing.js';
-import { assignSlotsFromBackendIds } from '../frontend/solvers/studio_bridge.js';
+import {
+  assignSlotsFromBackendIds,
+  buildMocapV2Payload,
+  solveFrameActorsV2,
+} from '../frontend/solvers/studio_bridge.js';
 import { isValidActorDetection, normalizeActorFrameContract } from '../frontend/solvers/frame_contract.js';
 import { solveOpenRig2BoneIK } from '../frontend/solvers/openrig_ik_solver.js';
 import { resetShotRootState, updateShotRootPos } from '../frontend/solvers/shot_root.js';
@@ -20,11 +27,13 @@ const {
   JOINT_KEYS,
   LEGACY_JOINT_KEYS,
   swingTwistDecompose,
+  clampForwardElevation,
   clampSwingTwist,
   clampSwingCone,
   aimWithPole,
   retargetSmplToR15,
   solveSingleActorFromSmpl,
+  normalizeSmplRootPos,
   solveSingleActorPose,
   createSkeletonHierarchy,
   computeScapulaFollow,
@@ -35,6 +44,19 @@ const {
 const DOWN_VEC = new THREE.Vector3(0, -1, 0);
 const UP_VEC = new THREE.Vector3(0, 1, 0);
 const ID_QUAT = new THREE.Quaternion();
+
+test('head elevation clamp prevents upward gaze while retaining facing direction', () => {
+  const yaw = new THREE.Quaternion().setFromAxisAngle(UP_VEC, 0.4);
+  const upwardPitch = new THREE.Quaternion().setFromAxisAngle(
+    new THREE.Vector3(1, 0, 0),
+    -1.1
+  );
+  const clamped = clampForwardElevation(yaw.clone().multiply(upwardPitch));
+  const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(clamped).normalize();
+
+  assert.ok(forward.y <= Math.sin(0.35) + 1e-6);
+  assert.ok(Math.abs(Math.atan2(forward.x, forward.z) - 0.4) < 1e-6);
+});
 
 const ALL_19_JOINTS = [
   'lowerTorso', 'midTorso', 'upperTorso', 'neck', 'head',
@@ -115,6 +137,119 @@ function makeFreshActor() {
   }
   return { id: 0, baseRootY: RIG_CONFIG.boneLengths.baseRootY, active: true, rig, quats, pose };
 }
+
+test('VRM actor solves preserve confident wrist landmarks by default', () => {
+  const { wlm, lm2d } = buildSyntheticLandmarks({
+    13: new THREE.Vector3(0.22, 0.24, 0),
+    15: new THREE.Vector3(0.22, -0.02, 0.02),
+    17: new THREE.Vector3(0.16, 0.0, 0.16),
+    19: new THREE.Vector3(0.28, 0.0, 0.12),
+    21: new THREE.Vector3(0.26, 0.0, 0.10),
+  });
+  const vrmActor = makeFreshActor();
+  vrmActor.isVrmAsset = true;
+  const r15Actor = makeFreshActor();
+
+  const rawFrame = { worldLandmarks: [wlm], landmarks: [lm2d] };
+  solveFrameActorsV2([vrmActor], rawFrame, { maxAllowed: 1, snapInstant: true, zScale: 1 });
+  solveFrameActorsV2([r15Actor], rawFrame, { maxAllowed: 1, snapInstant: true, zScale: 1 });
+
+  assert.ok(vrmActor.quats.leftHand.angleTo(ID_QUAT) > 0.01);
+  assert.ok(r15Actor.quats.leftHand.angleTo(ID_QUAT) < 1e-4);
+});
+
+test('upper-body-only mode tracks shoulders and arms without hip visibility and locks legs at rest', () => {
+  const actor = makeFreshActor();
+  const { wlm, lm2d } = buildSyntheticLandmarks(
+    {
+      11: new THREE.Vector3(0.20, 0.62, 0),
+      12: new THREE.Vector3(-0.20, 0.44, 0),
+      13: new THREE.Vector3(0.26, 0.82, 0.04),
+      15: new THREE.Vector3(0.28, 1.04, 0.08),
+    },
+    { 23: 0, 24: 0, 25: 0, 26: 0, 27: 0, 28: 0 }
+  );
+  const solved = solveFrameActorsV2(
+    [actor],
+    { worldLandmarks: [wlm], landmarks: [lm2d] },
+    { maxAllowed: 1, snapInstant: true, zScale: 1, upperBodyOnly: true }
+  );
+
+  assert.ok(solved);
+  assert.equal(solved.solvedMeta[0].hasHips, false);
+  assert.ok(actor.quats.leftUpperArm.angleTo(ID_QUAT) > 0.1);
+  assert.ok(actor.quats.midTorso.angleTo(ID_QUAT) > 0.01 || actor.quats.upperTorso.angleTo(ID_QUAT) > 0.01);
+  for (const joint of [
+    'leftUpperLeg', 'leftLowerLeg', 'leftFoot',
+    'rightUpperLeg', 'rightLowerLeg', 'rightFoot',
+  ]) {
+    assert.ok(actor.quats[joint].angleTo(ID_QUAT) < 1e-8, `${joint} should remain at rest`);
+  }
+});
+
+test('webcam close-up tracks in-frame arms and wrists without unlocking feet', () => {
+  const raised = {
+    11: new THREE.Vector3(0.20, 0.62, 0),
+    12: new THREE.Vector3(-0.20, 0.44, 0),
+    13: new THREE.Vector3(0.26, 0.82, 0.04),
+    15: new THREE.Vector3(0.28, 1.04, 0.08),
+    17: new THREE.Vector3(0.16, 1.08, 0.18),
+    19: new THREE.Vector3(0.36, 1.08, 0.14),
+  };
+  const hiddenLower = { 23: 0, 24: 0, 25: 0, 26: 0, 27: 0, 28: 0 };
+  const { wlm, lm2d } = buildSyntheticLandmarks(raised, hiddenLower);
+  const held = makeFreshActor();
+  solveFrameActorsV2([held], { worldLandmarks: [wlm], landmarks: [lm2d] }, {
+    maxAllowed: 1, snapInstant: true, zScale: 1,
+  });
+  assert.ok(held.quats.leftUpperArm.angleTo(ID_QUAT) < 0.12, 'close-up video must still hold arms');
+  assert.ok(held.quats.leftHand.angleTo(ID_QUAT) < 1e-4, 'R15 wrists stay locked outside webcam');
+
+  const live = makeFreshActor();
+  const solved = solveFrameActorsV2([live], { worldLandmarks: [wlm], landmarks: [lm2d] }, {
+    maxAllowed: 1, snapInstant: true, zScale: 1,
+    trackInFrameArms: true,
+    wristRollBlend: 1,
+  });
+  assert.ok(solved);
+  assert.equal(solved.solvedMeta[0].hasHips, false);
+  assert.ok(live.quats.leftUpperArm.angleTo(ID_QUAT) > 0.1, 'webcam must rotate the upper arm');
+  assert.ok(live.quats.leftLowerArm.angleTo(ID_QUAT) > 0.05, 'webcam must bend the elbow');
+  assert.ok(live.quats.leftHand.angleTo(ID_QUAT) > 0.01, 'webcam must rotate the wrist');
+  assert.ok(live.quats.leftFoot.angleTo(ID_QUAT) < 1e-4, 'feet stay locked on the blocky rig');
+
+  const weak = buildSyntheticLandmarks(raised, { ...hiddenLower, 13: 0.05, 15: 0.05 });
+  weak.lm2d[13].presence = 0.92;
+  weak.lm2d[15].presence = 0.9;
+  weak.wlm[13].presence = 0.92;
+  weak.wlm[15].presence = 0.9;
+  const fromPresence = makeFreshActor();
+  solveFrameActorsV2([fromPresence], { worldLandmarks: [weak.wlm], landmarks: [weak.lm2d] }, {
+    maxAllowed: 1, snapInstant: true, zScale: 1, trackInFrameArms: true, wristRollBlend: 1,
+  });
+  assert.ok(fromPresence.quats.leftUpperArm.angleTo(ID_QUAT) > 0.1, 'in-frame presence must drive the arm');
+});
+
+test('webcam follows a raised 2D arm when MediaPipe world landmarks still point down', () => {
+  const { wlm, lm2d } = buildSyntheticLandmarks({
+    11: new THREE.Vector3(0.20, 0.52, 0),
+    13: new THREE.Vector3(0.24, 0.22, 0.02),
+    15: new THREE.Vector3(0.26, -0.02, 0.02),
+    12: new THREE.Vector3(-0.20, 0.52, 0),
+    14: new THREE.Vector3(-0.22, 0.24, 0),
+    16: new THREE.Vector3(-0.22, -0.02, 0),
+  }, { 23: 0, 24: 0, 25: 0, 26: 0, 27: 0, 28: 0 });
+  lm2d[13].y = lm2d[11].y - 0.22;
+  lm2d[15].y = lm2d[11].y - 0.36;
+  lm2d[13].x = lm2d[11].x + 0.04;
+  lm2d[15].x = lm2d[11].x + 0.02;
+  const actor = makeFreshActor();
+  solveFrameActorsV2([actor], { worldLandmarks: [wlm], landmarks: [lm2d] }, {
+    maxAllowed: 1, snapInstant: true, zScale: 1, upperBodyOnly: true, trackInFrameArms: true, wristRollBlend: 1,
+  });
+  const aim = new THREE.Vector3(0, -1, 0).applyQuaternion(actor.quats.leftUpperArm);
+  assert.ok(aim.y > 0.25, `raised webcam arm must point up, got y=${aim.y.toFixed(3)}`);
+});
 
 let maxNormDevSeen = 0;
 function assertFiniteUnitQuats(actor, label) {
@@ -354,6 +489,23 @@ test('rig_solver exports required public contract', () => {
   assert.equal(typeof generateRobloxLuaScriptFromPayload, 'function');
 });
 
+test('Mocap export serializes joint rotation from quaternion, not display Euler', () => {
+  const pose = { rootPos: [0, 0, 0] };
+  const quats = {};
+  for (const key of JOINT_KEYS) {
+    pose[key] = [0, 0, 0];
+    quats[key] = new THREE.Quaternion();
+  }
+  pose.leftUpperArm = [Math.PI / 2, 0, 0];
+  quats.leftUpperArm.setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.6);
+
+  const payload = buildMocapV2Payload([
+    { t: 0, actors: [{ id: 0, pose, quats }] },
+  ]);
+  const exported = new THREE.Quaternion(...payload.frames[0].q.lua);
+  assert.ok(exported.angleTo(quats.leftUpperArm) < 1e-4);
+});
+
 test('AC1: Boundary poses produce finite unit quaternions, zero NaN/Inf, and independent joint articulation', () => {
   const scenarios = [];
 
@@ -523,6 +675,34 @@ test('AC1: Boundary poses produce finite unit quaternions, zero NaN/Inf, and ind
     assert.ok(aExt.quats.rightHand.angleTo(ID_QUAT) < 1e-4, 'rightHand is locked to identity for R15 block mesh');
     assert.ok(aExt.quats.leftFoot.angleTo(ID_QUAT) < 1e-4, 'leftFoot is locked to identity for R15 block mesh');
     assert.ok(aExt.quats.rightFoot.angleTo(ID_QUAT) < 1e-4, 'rightFoot is locked to identity for R15 block mesh');
+
+    const lmExtRoll = buildSyntheticLandmarks({
+      ...scExt.pts,
+      17: new THREE.Vector3(0.16, 0.0, 0.16),
+      19: new THREE.Vector3(0.28, 0.0, 0.12),
+    });
+    const aExtDefaultRoll = makeFreshActor();
+    solveSingleActorPose(aExtDefaultRoll, lmExtRoll.wlm, lmExtRoll.lm2d, {
+      alpha: 1.0, snapInstant: true, zScale: 1.0,
+    });
+    const aExtZero = makeFreshActor();
+    solveSingleActorPose(aExtZero, lmExtRoll.wlm, lmExtRoll.lm2d, {
+      alpha: 1.0, snapInstant: true, zScale: 1.0, extremityRollBlend: 0,
+    });
+    for (const k of JOINT_KEYS) {
+      assert.deepEqual(aExtDefaultRoll.quats[k].toArray(), aExtZero.quats[k].toArray(), `${k} must match at extremityRollBlend=0`);
+    }
+
+    const aExtBlended = makeFreshActor();
+    solveSingleActorPose(aExtBlended, lmExtRoll.wlm, lmExtRoll.lm2d, {
+      alpha: 1.0, snapInstant: true, zScale: 1.0, extremityRollBlend: 1,
+      rigSignals: {
+        hands: { L: { conf: 1, dir: [0, 0, 1], palmNormal: [-1, 0, 0] } },
+        feet: { L: { conf: 1, heelToToe: [1, 0, 0], ankleUp: [0, 1, 0] } },
+      },
+    });
+    assert.ok(aExtBlended.quats.leftHand.angleTo(ID_QUAT) > 0.01, 'leftHand should use the observed hand orientation when enabled');
+    assert.ok(aExtBlended.quats.leftFoot.angleTo(ID_QUAT) > 0.01, 'leftFoot should use the observed foot orientation when enabled');
 
     const aClav = makeFreshActor();
     const scClav = scenarios.find((s) => s.name === 'clavicle_shrug_cross_body');
@@ -936,6 +1116,87 @@ test('Phase 3: rig_config.json single source of truth contract', () => {
   assert.ok(RIG_CONFIG.restPoseCalibration.smplToR15RestOffsets.leftUpperArm);
 });
 
+test('SMPL retarget preserves wrist roll and blends extremities from identity', () => {
+  const q30 = new THREE.Quaternion().setFromAxisAngle(
+    new THREE.Vector3(0, 0, 1),
+    THREE.MathUtils.degToRad(30)
+  );
+  const originalWarn = console.warn;
+  const warnings = [];
+  console.warn = (...args) => warnings.push(args);
+  try {
+    const fullRoll = retargetSmplToR15({ quats: { left_wrist: q30 } });
+    const noRoll = retargetSmplToR15(
+      { quats: { left_wrist: q30 } },
+      { extremityRollBlend: 0 }
+    );
+    assert.ok(
+      Math.abs(THREE.MathUtils.radToDeg(fullRoll.quats.leftHand.angleTo(ID_QUAT)) - 30) < 1e-3,
+      'default blend should preserve the 30deg SMPL wrist rotation'
+    );
+    assert.ok(noRoll.quats.leftHand.angleTo(ID_QUAT) < 1e-6, 'zero blend should produce identity');
+    assert.equal(warnings.length, 2, 'each retarget call should warn only once for missing joints');
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
+test('SMPL world root is re-based to frame zero and preserves later motion', () => {
+  const actor = {};
+  const first = normalizeSmplRootPos(actor, [12.5, 2.4, -8.0], false);
+  assert.deepEqual(first, [0, 0, 0]);
+
+  const second = normalizeSmplRootPos(actor, [12.8, 2.45, -7.7], false);
+  assert.ok(Math.abs(second[0] - 0.3) < 1e-6);
+  assert.ok(Math.abs(second[1] - 0.05) < 1e-6);
+  assert.ok(Math.abs(second[2] - 0.3) < 1e-6);
+
+  const reset = normalizeSmplRootPos(actor, [20.0, 5.0, 1.0], true);
+  assert.deepEqual(reset, [0, 0, 0]);
+  assert.deepEqual(actor.smplRootAnchor, [20.0, 5.0, 1.0]);
+});
+
+test('SMPL retarget parses 3x3 rotation matrices and quaternion order options', () => {
+  const matrixNested = [[0, -1, 0], [1, 0, 0], [0, 0, 1]];
+  const matrixFlat = [0, -1, 0, 1, 0, 0, 0, 0, 1];
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  try {
+    for (const matrix of [matrixNested, matrixFlat]) {
+      const { quats } = retargetSmplToR15({ pelvis: matrix });
+      assert.ok(
+        Math.abs(THREE.MathUtils.radToDeg(quats.lowerTorso.angleTo(ID_QUAT)) - 90) < 1e-3,
+        '90deg Z rotation matrix should become a 90deg quaternion'
+      );
+    }
+
+    const half = Math.SQRT1_2;
+    const { quats } = retargetSmplToR15(
+      { pelvis: [half, 0, 0, half] },
+      { quatOrder: 'wxyz' }
+    );
+    assert.ok(
+      Math.abs(THREE.MathUtils.radToDeg(quats.lowerTorso.angleTo(ID_QUAT)) - 90) < 1e-3,
+      'wxyz quaternion order should be honored when requested'
+    );
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
+test('SMPL retarget warns once when one or more requested joints are missing', () => {
+  const originalWarn = console.warn;
+  const warnings = [];
+  console.warn = (...args) => warnings.push(args);
+  try {
+    retargetSmplToR15({ quats: {} });
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0][0], /no input joint found/i);
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
 test('Phase 3: SMPL -> R15 Rotation-to-Rotation retargeting (T-pose, A-pose, overhead, 90deg elbow, squat)', () => {
   const qAxis = (x, y, z, deg) =>
     new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(x, y, z).normalize(), THREE.MathUtils.degToRad(deg));
@@ -1093,6 +1354,49 @@ test('Phase 2 (JS): QuaternionOneEuroFilter crosses +/-pi with sign flips withou
     }
     prev = out;
   }
+});
+
+test('angular velocity gate rejects a one-frame jump and accepts a consecutive confirmation', () => {
+  const gate = new QuaternionAngularVelocityGate(25);
+  const rest = new THREE.Quaternion();
+  const raised = new THREE.Quaternion().setFromAxisAngle(UP_VEC, Math.PI / 2);
+  const dt = 1 / 30;
+
+  assert.ok(gate.filter(rest, 0).angleTo(rest) < 1e-8);
+  const rejected = gate.filter(raised, dt);
+  assert.ok(rejected.angleTo(rest) < 1e-8, 'An unconfirmed angular jump must hold the last accepted pose');
+
+  const confirmed = gate.filter(raised, 2 * dt);
+  assert.ok(confirmed.angleTo(raised) < 1e-8, 'A consecutive matching frame must confirm the new pose');
+});
+
+test('SMPL frame pipeline gates quaternion spikes before One-Euro filtering', () => {
+  const actor = makeFreshActor();
+  const dt = 1 / 30;
+  const makeFrame = (t, angle) => {
+    const quats = Object.fromEntries(JOINT_KEYS.map((key) => [key, [0, 0, 0, 1]]));
+    quats.lowerTorso = new THREE.Quaternion().setFromAxisAngle(UP_VEC, angle).toArray();
+    return {
+      source: 'smpl',
+      t,
+      actors: [{ id: 0, smplPose: { quats } }],
+    };
+  };
+
+  solveFrameActorsV2([actor], makeFrame(0, 0), {
+    maxAllowed: 1, snapInstant: true, isCut: true, applyOneEuro: false,
+  });
+  solveFrameActorsV2([actor], makeFrame(dt, Math.PI / 2), {
+    maxAllowed: 1, snapInstant: true, applyOneEuro: false,
+  });
+  assert.ok(actor.quats.lowerTorso.angleTo(new THREE.Quaternion()) < 1e-8);
+
+  solveFrameActorsV2([actor], makeFrame(2 * dt, Math.PI / 2), {
+    maxAllowed: 1, snapInstant: true, applyOneEuro: false,
+  });
+  assert.ok(
+    actor.quats.lowerTorso.angleTo(new THREE.Quaternion().setFromAxisAngle(UP_VEC, Math.PI / 2)) < 1e-8
+  );
 });
 
 test('Phase 3 regression: flat 69-float SMPL body_pose, non-unit aimWithPole poleDir, and cross-body arm_humanize clearance', () => {

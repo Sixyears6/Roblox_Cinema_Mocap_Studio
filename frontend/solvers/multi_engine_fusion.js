@@ -111,14 +111,15 @@ function extractGroupLandmarksObs(lm2d, engineName, fallbackConf = null) {
   return obs;
 }
 
-function canonicalizeSolvedActor(rawActor, engineName) {
+function canonicalizeSolvedActor(rawActor, engineName, opts = {}) {
   const baseRootY = safeNum(RIG_CONFIG?.boneLengths?.baseRootY, 1.0);
   const quats = {};
   const srcQuats = rawActor?.quats || {};
   const srcPose = rawActor?.pose || {};
+  const preserveHands = safeNum(opts.extremityRollBlend, 0) > 0;
 
   for (const jk of JOINT_KEYS) {
-    if (LOCKED_SET.has(jk)) {
+    if (LOCKED_SET.has(jk) && !(preserveHands && (jk === 'leftHand' || jk === 'rightHand'))) {
       quats[jk] = new THREE.Quaternion(0, 0, 0, 1);
     } else if (srcQuats[jk]) {
       quats[jk] = toThreeQuat(srcQuats[jk]);
@@ -188,7 +189,7 @@ export function normalizeEngineSequenceToR15(frames = [], engineName = 'rtmw3d',
     const isCut = Boolean(rf.cut || i === 0 || (tVal - prevT) > 0.45);
 
     if (isPreSolvedCanonicalFrame(rf)) {
-      const actors = rf.actors.slice(0, maxAllowed).map((a) => canonicalizeSolvedActor(a, engineName));
+      const actors = rf.actors.slice(0, maxAllowed).map((a) => canonicalizeSolvedActor(a, engineName, opts));
       const detSlots = Array(maxAllowed).fill(null);
       for (const a of actors) {
         if (a.id >= 0 && a.id < maxAllowed) detSlots[a.id] = { actor_id: a.id, bbox: a.bbox, lm2d: a.lm2d, wlm: [{ visibility: 1 }] };
@@ -226,6 +227,7 @@ export function normalizeEngineSequenceToR15(frames = [], engineName = 'rtmw3d',
     const solved = solveFrameActorsV2(bank, rf, {
       maxAllowed, slotOf, actorTracks: tracks, alpha: isCut ? 1.0 : safeNum(opts.alpha, 0.8),
       snapInstant: isCut, isCut, zScale: safeNum(opts.zScale, 0.92), footLockIk: opts.footLockIk !== false,
+      extremityRollBlend: opts.extremityRollBlend,
       oneEuro: opts.oneEuro, tOverride: tVal, fps: safeNum(opts.fps, 12),
     });
     if (!solved || !solved.actorSnapshots?.length) continue;
@@ -239,7 +241,7 @@ export function normalizeEngineSequenceToR15(frames = [], engineName = 'rtmw3d',
       return canonicalizeSolvedActor({
         ...snap, conf: m?.conf, bbox: m?.contract?.bbox || slotOf?.[snap.id]?.bbox || null,
         groupConfidence: bank[snap.id]?.groupConfidence || m?.contract?.groupConfidence || null, idAmbiguous: ambig,
-      }, engineName);
+      }, engineName, opts);
     });
 
     prevT = tVal;
@@ -431,7 +433,11 @@ export function fuseMultiEngineSequences(inputs = {}, opts = {}) {
         groupEngines[gName] = winActor.source || gPlan.winner;
 
         for (const jk of gSpec.joints) {
-          if (LOCKED_SET.has(jk)) { quats[jk] = new THREE.Quaternion(0, 0, 0, 1); continue; }
+          const preserveHands = safeNum(opts.extremityRollBlend, 0) > 0;
+          if (LOCKED_SET.has(jk) && !(preserveHands && (jk === 'leftHand' || jk === 'rightHand'))) {
+            quats[jk] = new THREE.Quaternion(0, 0, 0, 1);
+            continue;
+          }
           const qTarget = toThreeQuat(winActor.quats[jk]);
           if (useSlerp && fromActor.quats[jk]) {
             const qStart = toThreeQuat(fromActor.quats[jk]);

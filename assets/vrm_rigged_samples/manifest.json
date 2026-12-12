@@ -1,0 +1,27 @@
+{
+  "license_type": "VRoid-sample-usage-terms",
+  "not_cc0": true,
+  "r15_native_rig": false,
+  "compatibility": "native-vrm-humanoid-retarget-experimental",
+  "source": "https://github.com/madjin/vrm-samples/tree/master/vroid/stable",
+  "terms_url": "https://vroid.pixiv.help/hc/en-us/articles/4402394424089",
+  "rigged": true,
+  "formats": [".vrm"],
+  "models": [
+    {
+      "name": "AvatarSample_A",
+      "file": "AvatarSample_A.vrm",
+      "download_url": "https://raw.githubusercontent.com/madjin/vrm-samples/master/vroid/stable/AvatarSample_A.vrm"
+    },
+    {
+      "name": "AvatarSample_B",
+      "file": "AvatarSample_B.vrm",
+      "download_url": "https://raw.githubusercontent.com/madjin/vrm-samples/master/vroid/stable/AvatarSample_B.vrm"
+    },
+    {
+      "name": "AvatarSample_C",
+      "file": "AvatarSample_C.vrm",
+      "download_url": "https://raw.githubusercontent.com/madjin/vrm-samples/master/vroid/stable/AvatarSample_C.vrm"
+    }
+  ]
+}

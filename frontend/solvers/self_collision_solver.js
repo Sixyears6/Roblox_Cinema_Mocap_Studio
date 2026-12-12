@@ -410,7 +410,7 @@ continue;
 }
 if (repairQuats(Q, keys, before, diag, name)) warnCollisionOnce(`lượt ${name} tạo quaternion hỏng`, 'đã khôi phục khớp về trước lượt này');
 }
-lockDistalJoints(Q);
+lockDistalJoints(Q, st.extremityRollBlend > 0);
 st.lastCollisionDiag = diagHasIssues(diag) ? diag : null;
 if (st.lastCollisionDiag) st.collisionIssueFrames = (Number.isFinite(st.collisionIssueFrames) ? st.collisionIssueFrames : 0) + 1;
 return Q;

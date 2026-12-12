@@ -23,7 +23,8 @@ export function describeMediaPipeStatus(st) {
   if (st.state === 'loading') return { tone: 'busy', text: 'MediaPipe Local: đang khởi tạo (tải module, WASM, model)...' };
   if (st.state === 'ready') {
     const cpuNote = st.delegate === 'CPU' && st.gpuError ? ` GPU lỗi (${st.gpuError}), đang chạy CPU.` : '';
-    return { tone: st.delegate === 'CPU' ? 'warn' : 'ok', text: `MediaPipe Local sẵn sàng · ${st.delegate || '?'}.${cpuNote}` };
+    const handNote = st.handLandmarker ? ' · nhận dạng bàn tay' : (st.handWarning ? ` · ${st.handWarning}` : '');
+    return { tone: st.delegate === 'CPU' || st.handWarning ? 'warn' : 'ok', text: `MediaPipe Local sẵn sàng · ${st.delegate || '?'}.${cpuNote}${handNote}` };
   }
   const base = REASON_TEXT[st.reason] || `Lỗi khởi tạo MediaPipe (${st.reason || 'không rõ'})`;
   const detail = st.detail && !base.includes(st.detail) ? `: ${st.detail}` : '';
@@ -70,12 +71,16 @@ export function engineRunLabel({ engine, delegate, fallbackFrom } = {}) {
  */
 export function createMediaPipeController({ initFn, onChange = () => {}, logger = console } = {}) {
   let gen = 0;
-  let current = { state: 'idle', delegate: null, reason: null, detail: '', gpuError: '', landmarker: null, maxPoses: null };
+  let current = { state: 'idle', delegate: null, reason: null, detail: '', gpuError: '', landmarker: null, handLandmarker: null, handWarning: '', maxPoses: null };
   let inflight = null;
 
   const closeQuietly = (lm, why) => {
     if (!lm || typeof lm.close !== 'function') return;
     try { lm.close(); } catch (err) { logger.warn?.(`[MediaPipe] close() lỗi (${why}):`, err); }
+  };
+  const closeLandmarkers = (state, why) => {
+    closeQuietly(state?.landmarker, why);
+    if (state?.handLandmarker !== state?.landmarker) closeQuietly(state?.handLandmarker, why);
   };
   const publish = (next) => {
     current = next;
@@ -87,9 +92,9 @@ export function createMediaPipeController({ initFn, onChange = () => {}, logger 
     if (inflight && inflight.maxPoses === n && !deps.forceProbe) return inflight.promise;
     if (current.state === 'ready' && current.maxPoses === n && !deps.forceProbe) return { ...current };
     const myGen = ++gen;
-    const old = current.landmarker;
-    publish({ state: 'loading', delegate: null, reason: null, detail: '', gpuError: '', landmarker: null, maxPoses: n });
-    closeQuietly(old, 'khởi tạo lại');
+    const old = current;
+    publish({ state: 'loading', delegate: null, reason: null, detail: '', gpuError: '', landmarker: null, handLandmarker: null, handWarning: '', maxPoses: n });
+    closeLandmarkers(old, 'khởi tạo lại');
     const promise = (async () => {
       let res;
       try {
@@ -98,15 +103,26 @@ export function createMediaPipeController({ initFn, onChange = () => {}, logger 
         res = { available: false, reason: 'init_threw', detail: String(err?.message || err) };
       }
       if (myGen !== gen) {
-        closeQuietly(res?.landmarker, 'kết quả cũ về muộn');
+        closeLandmarkers(res, 'kết quả cũ về muộn');
         return { ...current };
       }
       inflight = null;
       if (res?.available && res.landmarker) {
-        publish({ state: 'ready', delegate: res.delegate || null, reason: null, detail: '', gpuError: res.gpuError || '', landmarker: res.landmarker, maxPoses: n });
+        publish({
+          state: 'ready',
+          delegate: res.delegate || null,
+          reason: null,
+          detail: '',
+          gpuError: res.gpuError || '',
+          landmarker: res.landmarker,
+          handLandmarker: res.handLandmarker || null,
+          handWarning: res.handWarning || '',
+          maxPoses: n,
+        });
       } else {
         logger.warn?.('[MediaPipe] Khởi tạo thất bại:', res?.reason, res?.detail || '');
-        publish({ state: 'error', delegate: null, reason: res?.reason || 'unknown', detail: res?.detail || '', gpuError: res?.gpuError || '', landmarker: null, maxPoses: n });
+        closeLandmarkers(res, 'Pose Landmarker khởi tạo thất bại');
+        publish({ state: 'error', delegate: null, reason: res?.reason || 'unknown', detail: res?.detail || '', gpuError: res?.gpuError || '', landmarker: null, handLandmarker: null, handWarning: '', maxPoses: n });
       }
       return { ...current };
     })();
@@ -119,5 +135,6 @@ export function createMediaPipeController({ initFn, onChange = () => {}, logger 
     retry: (maxPoses, deps = {}) => init(maxPoses ?? current.maxPoses ?? 4, null, { ...deps, forceProbe: true }),
     get state() { return { ...current }; },
     get landmarker() { return current.state === 'ready' ? current.landmarker : null; },
+    get handLandmarker() { return current.state === 'ready' ? current.handLandmarker : null; },
   };
 }

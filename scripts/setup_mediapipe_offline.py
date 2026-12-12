@@ -1,8 +1,8 @@
-"""One-command setup to download offline MediaPipe Pose Landmarker assets.
+"""One-command setup to download offline MediaPipe Pose and Hand Landmarker assets.
 
 Downloads the official MediaPipe Tasks Vision bundle, WASM runtime, and
-pose_landmarker_heavy.task into vendor/mediapipe/ so Auto Fusion Pass 2 runs
-100% offline on localhost:8765 without external CDN requests.
+pose_landmarker_heavy.task, and hand_landmarker.task into vendor/mediapipe/ so
+Auto Fusion Pass 2 and live VRM finger retargeting run offline on localhost:8765.
 """
 
 from __future__ import annotations
@@ -42,6 +42,10 @@ FILES_TO_DOWNLOAD = [
         "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/1/pose_landmarker_heavy.task",
         MP_DIR / "pose_landmarker_heavy.task",
     ),
+    (
+        "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+        MP_DIR / "hand_landmarker.task",
+    ),
 ]
 
 
@@ -59,7 +63,7 @@ def download_file(url: str, dest: Path) -> None:
 
 
 def main() -> int:
-    print("=== Cai dat MediaPipe Offline cho Auto Fusion Pass 2 ===")
+    print("=== Cai dat MediaPipe Offline cho Auto Fusion va VRM finger tracking ===")
     ok_count = 0
     for url, dest in FILES_TO_DOWNLOAD:
         try:
@@ -69,7 +73,7 @@ def main() -> int:
             print(f"[FAIL] Khong tai duoc {dest.name}: {exc}", file=sys.stderr)
             return 1
     print(f"\n[DONE] Da san sang {ok_count}/{len(FILES_TO_DOWNLOAD)} tep trong vendor/mediapipe/.")
-    print("Khoi dong lai START_STUDIO.bat de Auto Fusion kich hoat Pass 2 MediaPipe Offline.")
+    print("Khoi dong lai START_STUDIO.bat de bat dau dung MediaPipe Offline va theo doi ngon tay VRM.")
     return 0
 
 

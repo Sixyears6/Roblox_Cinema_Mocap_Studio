@@ -106,7 +106,8 @@ export function restoreSnapshot(Q, keys, snap) {
 }
 
 /** Khóa bốn khớp ngọn về identity (chỉ khi khớp đó là quaternion ghi được). */
-export function lockDistalJoints(Q) {
+export function lockDistalJoints(Q, preserveDistal = false) {
+  if (preserveDistal) return;
   for (const k of DISTAL_JOINTS) {
     if (isQuatLike(Q[k])) Q[k].set(0, 0, 0, 1);
   }

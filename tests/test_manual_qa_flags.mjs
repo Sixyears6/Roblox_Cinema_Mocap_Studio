@@ -23,8 +23,10 @@ test('findNearestFrameIndex syncs scrubbed timestamps to exact nearest frame ind
   const frames = [{ t: 0.0 }, { t: 0.1 }, { t: 0.2 }, { t: 0.35 }, { t: 0.5 }];
   assert.equal(findNearestFrameIndex(frames, 0.0), 0);
   assert.equal(findNearestFrameIndex(frames, 0.18), 2);
+  assert.equal(findNearestFrameIndex(frames, 0.15), 1, 'ties stay on the earlier frame');
   assert.equal(findNearestFrameIndex(frames, 0.36), 3);
   assert.equal(findNearestFrameIndex(frames, 0.99), 4);
+  assert.equal(findNearestFrameIndex([], 0.2), 0);
 });
 
 test('manual QA flags and user marked keys persist cleanly across reloads', () => {

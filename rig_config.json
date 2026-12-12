@@ -3,6 +3,9 @@
   "rigName": "MrXen0_R15RIG_v1.2",
   "ROBLOX_STUD_SCALE": 2.38,
   "RIG_SCALE": 2.38,
+  "limbSolver": {
+    "poleTemporalMaxStepRad": 0.2
+  },
   "boneLengths": {
     "UPPER_LEN": 0.2451,
     "LOWER_LEN": 0.3958,

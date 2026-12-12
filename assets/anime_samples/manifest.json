@@ -1,0 +1,31 @@
+{
+  "license": "CC0-1.0",
+  "source": "https://mint.gg/free-3d-models/collection/anime-and-chibi-characters",
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "models": [
+    {
+      "name": "Anime Girl in T-Pose",
+      "file": "anime_girl_t_pose.glb",
+      "source_page": "https://mint.gg/free-3d-models/anime-girl-in-t-pose",
+      "download_url": "https://mint.gg/free-3d-models/download/anime-girl-in-t-pose"
+    },
+    {
+      "name": "Anime Boy in T-Pose",
+      "file": "anime_boy_t_pose.glb",
+      "source_page": "https://mint.gg/free-3d-models/anime-boy-in-t-pose",
+      "download_url": "https://mint.gg/free-3d-models/download/anime-boy-in-t-pose"
+    },
+    {
+      "name": "Anime Girl Base Mesh",
+      "file": "anime_girl_base_mesh.glb",
+      "source_page": "https://mint.gg/free-3d-models/anime-girl-base-mesh",
+      "download_url": "https://mint.gg/free-3d-models/download/anime-girl-base-mesh"
+    },
+    {
+      "name": "Anime Boy Base Mesh",
+      "file": "anime_boy_base_mesh.glb",
+      "source_page": "https://mint.gg/free-3d-models/anime-boy-base-mesh",
+      "download_url": "https://mint.gg/free-3d-models/download/anime-boy-base-mesh"
+    }
+  ]
+}
